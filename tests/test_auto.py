@@ -76,3 +76,26 @@ def test_find_fov_from_texels():
     x, y, z = best.eye
     assert abs(x - (cam.x + world[0])) < 0.1
     assert abs(z - (cam.z + world[2])) < 0.1
+
+
+def test_find_reads_several_heights():
+    """Steps going down away from the camera: tops are read on each step."""
+    from scenes import GRASS
+
+    assets = _assets()
+    world = (2345, 64, -876)
+    blocks = {}
+    for x in range(-30, 31):
+        for z in range(-30, 31):
+            top = max(0, 4 - max(0, z + 2) // 2)
+            for y in range(top + 1):
+                blocks[(x, y, z)] = GRASS if y == top else "minecraft:stone"
+    shot, _ = photographer(assets, blocks, world)
+    cam = Camera(0.4, 6.6, -0.7, yaw=20, pitch=50, width=1280, height=720, fov=90)
+    region = {"x_min": 2200, "x_max": 2500, "y_min": 40, "y_max": 90, "z_min": -1000, "z_max": -700}
+    res = find(shot(cam), assets, "next-int", region, plants=False)
+    assert any("block tops per height" in n for n in res.notes), res.notes
+    assert len(res.candidates) == 1, res.notes
+    x, y, z = res.candidates[0].eye
+    assert abs(x - (cam.x + world[0])) < 0.1
+    assert abs(z - (cam.z + world[2])) < 0.1

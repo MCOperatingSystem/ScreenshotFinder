@@ -248,8 +248,12 @@ def surface_map(img: np.ndarray, cam: Camera, phase_x: float, phase_z: float, ra
 
 
 def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plane, lib: TopLibrary,
-              accept: float = 0.8, radius: int = 10) -> list[GroundFit]:
-    """Best block grid on one surface for each of the four yaws, best first."""
+              accept: float = 0.8, radius: int = 10, levels: int = 8) -> list[GroundFit]:
+    """Best block grid on one surface for each of the four yaws, best first.
+
+    The grid found on that surface also holds for the block tops `levels`
+    blocks above and below it (same x/z borders, whole blocks apart), so
+    terraces, steps and hills are read too."""
     from numpy.lib.stride_tricks import sliding_window_view
 
     h, w = np.asarray(img).shape[:2]
@@ -286,8 +290,88 @@ def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plan
                 bz = round((r + fz) / 16 - radius - oz)
                 block, state, _ = lib.entries[t]
                 blocks[(bx, -1, bz)] = block if not state else (block, state)
+            if levels:
+                blocks = _other_levels(img, cam, blocks, lib, accept, radius, levels)
             best = GroundFit(cam, blocks, float(total[jz, jx]), turn)
         if best is not None:
             fits.append(best)
     fits.sort(key=lambda f: -f.score)
     return fits
+
+
+def _level_scores(img, cam: Camera, k: int, lib: TopLibrary, radius: int):
+    """Best library match of every block top at y = k (blocks at y = k - 1)."""
+    h, w = np.asarray(img).shape[:2]
+    eye = Camera(cam.x, cam.y - k, cam.z, yaw=cam.yaw, pitch=cam.pitch, width=w, height=h, fov=cam.fov)
+    # Phase so texel rows start on whole-block borders: x = (i + 0.5) / 16 - radius + floor(cam.x).
+    bx0, bz0 = int(np.floor(cam.x)), int(np.floor(cam.z))
+    fx, fz = (bx0 - cam.x) * 16, (bz0 - cam.z) * 16
+    m, valid = surface_map(img, eye, fx, fz, radius)
+    lum = m @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    n = lum.shape[0] // 16
+    v = lum[:n * 16, :n * 16].reshape(n, 16, n, 16).transpose(0, 2, 1, 3).reshape(n * n, 256).astype(np.float64)
+    ok = valid[:n * 16, :n * 16].reshape(n, 16, n, 16).all(axis=(1, 3)).ravel()
+    out = {}
+    if not ok.any():
+        return out
+    v = v[ok]
+    v -= v.mean(axis=1, keepdims=True)
+    v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
+    sc = v @ lib.matrix.T
+    top = sc.argmax(axis=1)
+    topv = sc[np.arange(len(v)), top]
+    for cell, t, s in zip(np.flatnonzero(ok), top, topv):
+        r, c = divmod(int(cell), n)
+        out[(c - radius + bx0, k - 1, r - radius + bz0)] = (float(s), int(t))
+    return out
+
+
+def _other_levels(img, cam: Camera, blocks: dict, lib: TopLibrary, accept: float, radius: int, levels: int) -> dict:
+    """Adds recognised tops at other heights; where two claim the same part of the
+    picture, the better match wins (a wrong height never lines texels up)."""
+    found = {pos: (1.0, None) for pos in blocks}
+    for k in range(-levels, levels + 1):
+        if k == 0 or cam.y - k < 0.3:
+            continue   # the eye must be above the surface to see its top
+        for pos, (s, t) in _level_scores(img, cam, k, lib, radius).items():
+            if s >= accept:
+                found[pos] = (s, t)
+    # Resolve overlaps in the picture: compare each top's centre against the others' quads.
+    from .geometry import face_corners_image
+
+    quads = {}
+    for pos in found:
+        c = face_corners_image(cam, pos, "up")
+        if c is not None and np.abs(c).max() < 1e5:
+            quads[pos] = c
+    keep = dict(found)
+    items = sorted(quads.items(), key=lambda kv: -found[kv[0]][0])
+    taken = []
+    for pos, q in items:
+        centre = q.mean(axis=0)
+        if any(_inside(centre, tq) or _inside(tq.mean(axis=0), q) for tq in taken):
+            if pos not in blocks:
+                keep.pop(pos, None)
+            continue
+        taken.append(q)
+    out = dict(blocks)
+    for pos, (s, t) in keep.items():
+        if pos in out or t is None:
+            continue
+        block, state, _ = lib.entries[t]
+        out[pos] = block if not state else (block, state)
+    return out
+
+
+def _inside(p, quad) -> bool:
+    sign = None
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        cr = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        if abs(cr) < 1e-9:
+            continue
+        if sign is None:
+            sign = cr > 0
+        elif (cr > 0) != sign:
+            return False
+    return True

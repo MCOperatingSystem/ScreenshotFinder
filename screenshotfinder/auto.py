@@ -116,6 +116,11 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         note(f"surface {H:.3f} below the eye; refined yaw {yaw:.2f}, pitch {pitch:.2f}, fov {fv:.1f}")
         for fit in fit_plane(img, yaw, pitch, fv, Plane(H, 0, 0, 0), lib):
             tag = f"h{H:.2f}-yaw{fit.camera.yaw % 360:.0f}"
+            per = {}
+            for pos in fit.blocks:
+                per[pos[1] + 1] = per.get(pos[1] + 1, 0) + 1
+            if len(per) > 1:
+                note(f"{tag}: block tops per height " + ", ".join(f"{k:+d}: {v}" for k, v in sorted(per.items())))
             if rec and rec.grid_drawn < 6:
                 rec.grid(fit.camera, fit.blocks, tag)
             if len(fit.blocks) < 6:

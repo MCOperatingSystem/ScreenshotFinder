@@ -57,9 +57,12 @@ downloaded from Mojang like a launcher does.
 | Find flat ground, its block grid and block types automatically, then solve (`find`) | done for screenshots with flat ground near the camera |
 | Walls, slopes and other surfaces as clues | next |
 | Measure plant offsets automatically (world-wide search) | next |
-| App window for the MCOS Store | next |
+| App window (drop a screenshot, press Find) | done |
 
 ## Use
+
+Open **ScreenshotFinder** from the app menu, drop a screenshot on it and press
+Find. Double-click a result to copy its `/tp` command. The same from a terminal:
 
 ```
 screenshotfinder --version 1.21.4 find shot.png --range 5000

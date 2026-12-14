@@ -294,10 +294,15 @@ def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plan
                 blocks[(bx, -1, bz)] = block if not state else (block, state)
             if levels:
                 # Read the ground in 3D, sharpen the camera on everything read, read again.
-                for _ in range(3):
-                    blocks = read_tops(img, cam, lib, accept=accept, levels=levels)
-                    cam = adjust_camera(img, cam, blocks, lib)
+                # Repeat while it keeps finding more: tops far away or on other heights only
+                # line up once the camera is right to a few hundredths of a degree.
                 blocks = read_tops(img, cam, lib, accept=accept, levels=levels)
+                for _ in range(6):
+                    cam2 = adjust_camera(img, cam, blocks, lib)
+                    more = read_tops(img, cam2, lib, accept=accept, levels=levels)
+                    if len(more) <= len(blocks):
+                        break
+                    cam, blocks = cam2, more
             best = GroundFit(cam, blocks, float(total[jz, jx]), turn)
         if best is not None:
             fits.append(best)

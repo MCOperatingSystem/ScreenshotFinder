@@ -11,7 +11,7 @@ from .camera_estimate import estimate, top_down
 from .ground import Plane, TopLibrary, _edges, _resultant, _surface_edges, fit_plane, plane_heights, refine
 from .plants import measure
 from .rebuild import rebuild
-from .solver import WORLD, solve
+from .solver import WORLD, chance_matches, solve
 
 # Without plant offsets only a box can be searched; this is the box when none is given.
 DEFAULT_BOX = 2000
@@ -26,6 +26,7 @@ class Candidate:
     expected_false_matches: float
     clues: int
     plants: int = 0
+    misses: int = 0            # texture clues that disagree here (misread faces)
 
 
 @dataclass
@@ -115,16 +116,19 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
     lib = library or TopLibrary(assets)
     jobs = []
 
-    def search(picker, job):
+    def search(picker, job, use_plants=True, misses=0):
         tag, where, textures, offsets, box, fit, o = job
-        res = solve(picker, textures, offsets, box)
-        note(f"{tag}: searched {where} ({picker}) with {len(textures)} blocks and {len(offsets)} plants: "
+        offs = offsets if use_plants else []
+        res = solve(picker, textures, offs, box, max_misses=misses)
+        extra = f", up to {misses} not fitting" if misses else ""
+        note(f"{tag}: searched {where} ({picker}) with {len(textures)} blocks{extra} and {len(offs)} plants: "
              f"{len(res['hits'])} matches (expected by chance {res['expected_false_matches']:.3g})")
         for hit in res["hits"]:
             eye = (hit["x"] - o[0] + fit.camera.x, hit["y"] - o[1] + fit.camera.y, hit["z"] - o[2] + fit.camera.z)
             yaw = (fit.camera.yaw + 180) % 360 - 180
             out.candidates.append(Candidate(eye, yaw, fit.camera.pitch, fit.camera.fov, res["expected_false_matches"],
-                                            len(textures), len(offsets)))
+                                            len(textures), len(offs), hit.get("misses", 0)))
+
     for plane in planes[:3]:
         progress(f"Fitting the block grid {plane.height:.2f} blocks below the eye")
         yaw, pitch, fv, H, _ = refine(img, ang.yaw, ang.pitch, ang.fov, plane.height, fit_fov=fov is None)
@@ -172,15 +176,28 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         if out.candidates:
             break
     if not out.candidates and jobs:
-        # The texture picker changed between versions; a screenshot from another version
-        # than the one chosen only matches with its own picker.
-        for alt in [a for a in ("next-int", "next-long", "legacy") if a != algo]:
+        # One misread face or misjudged plant offset rules the right place out, and a
+        # screenshot from another version only matches with that version's texture
+        # picker. So: drop the plants, allow a few faces to disagree (as many as the
+        # clues can afford without chance matches), and try every picker.
+        for picker in [algo] + [a for a in ("next-int", "next-long", "legacy") if a != algo]:
+            if picker != algo:
+                for job in jobs:
+                    search(picker, job)
             for job in jobs:
-                search(alt, job)
+                if out.candidates:
+                    break
+                if job[3]:
+                    search(picker, job, use_plants=False)
+                k = max([m for m in range(1, 4) if chance_matches(job[2], job[4], m) <= 0.5], default=0)
+                if k and not out.candidates:
+                    search(picker, job, use_plants=False, misses=k)
             if out.candidates:
-                note(f"matched with the {alt} texture picker ({PICKER_VERSIONS[alt]}), not the chosen version's: "
-                     f"the screenshot is probably from Minecraft {PICKER_VERSIONS[alt]}")
+                if picker != algo:
+                    note(f"matched with the {picker} texture picker ({PICKER_VERSIONS[picker]}), not the chosen "
+                         f"version's: the screenshot is probably from Minecraft {PICKER_VERSIONS[picker]}")
                 break
+        out.candidates.sort(key=lambda c: (c.misses, -c.plants))
         if not out.candidates:
             note("no place in the search box fits with any version's textures: the spot is probably outside it. "
                  "Set the search centre near where you think it is (or include 5+ flowers for a whole-world search)")

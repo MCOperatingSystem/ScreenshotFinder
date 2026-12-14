@@ -86,6 +86,10 @@ pub struct Query {
     /// Stop after this many matches.
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// How many texture clues may disagree (a misread face shouldn't rule
+    /// out the right place). 0 = all must fit.
+    #[serde(default)]
+    pub max_misses: u32,
 }
 
 fn default_limit() -> usize {
@@ -97,6 +101,9 @@ pub struct Hit {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    /// Texture clues that don't fit here (at most `max_misses`).
+    #[serde(default)]
+    pub misses: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,7 +191,24 @@ fn textures_match(algo: Algo, t: &[Tex], x: i32, y: i32, z: i32) -> bool {
 /// `textures_match` for every y, written so the compiler can keep the
 /// first clue's loop tight.
 #[inline(always)]
-fn column(algo: Algo, t: &[Tex], x: i32, z: i32, y0: i32, y1: i32, out: &mut Vec<Hit>) {
+fn column(algo: Algo, t: &[Tex], x: i32, z: i32, y0: i32, y1: i32, misses: u32, out: &mut Vec<Hit>) {
+    if misses > 0 {
+        for y in y0..=y1 {
+            let mut bad = 0u32;
+            for c in t {
+                if !tex_ok(algo, c, x.wrapping_add(c.dx), y.wrapping_add(c.dy), z.wrapping_add(c.dz)) {
+                    bad += 1;
+                    if bad > misses {
+                        break;
+                    }
+                }
+            }
+            if bad <= misses {
+                out.push(Hit { x, y, z, misses: bad });
+            }
+        }
+        return;
+    }
     let Some(first) = t.first() else {
         return;
     };
@@ -194,7 +218,7 @@ fn column(algo: Algo, t: &[Tex], x: i32, z: i32, y0: i32, y1: i32, out: &mut Vec
             continue;
         }
         if textures_match(algo, &t[1..], x, y, z) {
-            out.push(Hit { x, y, z });
+            out.push(Hit { x, y, z, misses: 0 });
         }
     }
 }
@@ -216,7 +240,19 @@ pub fn run(q: &Query) -> Result<Outcome, String> {
         .iter()
         .map(|o| Off { dx: o.dx, dz: o.dz, mx: mask_of(&o.x), my: mask_of(&o.y), mz: mask_of(&o.z) })
         .collect();
-    let p_tex: f64 = tex.iter().map(|t| t.p).product();
+    // Chance that a random place fits all texture clues but at most max_misses.
+    let k = q.max_misses as usize;
+    let mut dist = vec![1.0f64];   // dist[j] = P(exactly j misses so far)
+    for t in &tex {
+        let mut next = vec![0.0; dist.len() + 1];
+        for (j, pj) in dist.iter().enumerate() {
+            next[j] += pj * t.p;
+            next[j + 1] += pj * (1.0 - t.p);
+        }
+        next.truncate(k + 1);
+        dist = next;
+    }
+    let p_tex: f64 = dist.iter().sum();
     let p_off: f64 = offs.iter().map(|o| frac(o.mx) * frac(o.my) * frac(o.mz)).product();
     let expected = q.region.volume() * p_tex * p_off;
 
@@ -248,9 +284,9 @@ fn brute_search(q: &Query, tex: &[Tex], offs: &[Off]) -> (Vec<Hit>, bool) {
                 continue;
             }
             if tex.is_empty() {
-                local.push(Hit { x, y: 0, z });
+                local.push(Hit { x, y: 0, z, misses: 0 });
             } else {
-                column(q.algo, tex, x, z, r.y_min, r.y_max, &mut local);
+                column(q.algo, tex, x, z, r.y_min, r.y_max, q.max_misses, &mut local);
             }
         }
         if !local.is_empty() {
@@ -397,10 +433,10 @@ fn extend(
                 continue;
             }
             if tex.is_empty() {
-                local.push(Hit { x: xi, y: 0, z: zi });
+                local.push(Hit { x: xi, y: 0, z: zi, misses: 0 });
                 continue;
             }
-            column(q.algo, tex, xi, zi, r.y_min, r.y_max, local);
+            column(q.algo, tex, xi, zi, r.y_min, r.y_max, q.max_misses, local);
         }
     }
 }
@@ -441,9 +477,32 @@ mod tests {
             textures: texture_clues(algo, x, y, z, &spots),
             offsets: vec![],
             limit: 100,
+            max_misses: 0,
         };
         let o = run(&q).unwrap();
-        assert!(o.hits.contains(&Hit { x, y, z }), "{:?}", o.hits);
+        assert!(o.hits.contains(&Hit { x, y, z, misses: 0 }), "{:?}", o.hits);
+    }
+
+    #[test]
+    fn tolerates_a_misread_face() {
+        let algo = Algo::NextInt;
+        let (x, y, z) = (1234, 70, -987);
+        let spots: Vec<(i32, i32, i32)> = (0..24).map(|i| (i % 6, 0, i / 6)).collect();
+        let mut textures = texture_clues(algo, x, y, z, &spots);
+        let wrong = (textures[3].allowed[0] + 1) % 4;
+        textures[3].allowed = vec![wrong];
+        let mut q = Query {
+            algo,
+            region: Region { x_min: 1000, x_max: 1500, y_min: 60, y_max: 80, z_min: -1200, z_max: -800 },
+            textures,
+            offsets: vec![],
+            limit: 100,
+            max_misses: 0,
+        };
+        assert!(run(&q).unwrap().hits.is_empty());
+        q.max_misses = 1;
+        let o = run(&q).unwrap();
+        assert!(o.hits.contains(&Hit { x, y, z, misses: 1 }), "{:?}", o.hits);
     }
 
     #[test]
@@ -457,10 +516,11 @@ mod tests {
             textures: vec![],
             offsets: plant_clues(x, z, &spots),
             limit: 1000,
+            max_misses: 0,
         };
         let o = run(&q).unwrap();
         assert!(o.method.starts_with("offset lifting"));
-        assert!(o.hits.contains(&Hit { x, y: 0, z }), "{:?}", o.hits);
+        assert!(o.hits.contains(&Hit { x, y: 0, z, misses: 0 }), "{:?}", o.hits);
         // Every reported hit really fits all clues.
         for h in &o.hits {
             for c in &q.offsets {

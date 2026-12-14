@@ -25,8 +25,10 @@ def solver_path() -> str:
 WORLD = {"x_min": -30_000_000, "x_max": 30_000_000, "y_min": -64, "y_max": 320, "z_min": -30_000_000, "z_max": 30_000_000}
 
 
-def solve(algo: str, textures: list[dict], offsets: list[dict], region: dict | None = None, limit: int = 1000) -> dict:
-    query = {"algo": algo, "region": region or WORLD, "textures": textures, "offsets": offsets, "limit": limit}
+def solve(algo: str, textures: list[dict], offsets: list[dict], region: dict | None = None, limit: int = 1000,
+          max_misses: int = 0) -> dict:
+    query = {"algo": algo, "region": region or WORLD, "textures": textures, "offsets": offsets, "limit": limit,
+             "max_misses": max_misses}
     r = subprocess.run([solver_path()], input=json.dumps(query), capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip())
@@ -44,3 +46,20 @@ def algo_for_version(v: str) -> str:
     if minor <= 20 or (minor == 21 and patch <= 1):
         return "next-long"
     return "next-int"
+
+
+def chance_matches(textures: list[dict], region: dict, max_misses: int) -> float:
+    """Places in `region` expected to fit the texture clues by chance, allowing
+    `max_misses` of them to disagree (same estimate as the solver's)."""
+    dist = [1.0]
+    for t in textures:
+        w = t["weights"]
+        p = sum(w[i] for i in t["allowed"] if i < len(w)) / max(sum(w), 1)
+        nxt = [0.0] * (len(dist) + 1)
+        for j, pj in enumerate(dist):
+            nxt[j] += pj * p
+            nxt[j + 1] += pj * (1 - p)
+        dist = nxt[:max_misses + 1]
+    vol = ((region["x_max"] - region["x_min"] + 1) * (region["y_max"] - region["y_min"] + 1)
+           * (region["z_max"] - region["z_min"] + 1))
+    return vol * sum(dist)

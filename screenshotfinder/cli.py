@@ -58,7 +58,9 @@ def cmd_find(a):
     for c in res.candidates:
         x, y, z = c.eye
         print(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
-              f"   (from {c.clues} blocks and {c.plants} plants, expected false matches {c.expected_false_matches:.3g})")
+              f"   (from {c.clues} blocks"
+              + (f" ({c.misses} not fitting)" if c.misses else "")
+              + f" and {c.plants} plants, expected false matches {c.expected_false_matches:.3g})")
 
 
 def cmd_blocks(a):

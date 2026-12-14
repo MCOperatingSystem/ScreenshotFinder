@@ -18,6 +18,10 @@ from PIL import Image, ImageDraw
 
 from .geometry import Camera, face_corners_image
 
+# (below, above) per height difference 1, 2, 3, 4+
+LEVEL_COLOURS = [((0, 200, 255), (255, 230, 0)), ((0, 120, 255), (255, 150, 0)),
+                 ((90, 60, 255), (255, 80, 0)), ((180, 60, 255), (255, 0, 120))]
+
 
 def _rgb8(img) -> Image.Image:
     a = np.asarray(img, dtype=np.float32)
@@ -68,7 +72,8 @@ class Recorder:
                   f"{len(lens)} straight edges, {matched} point at a vanishing point")
 
     def grid(self, cam: Camera, cells: dict, tag: str, radius: int = 10):
-        """Draws the y = 0 surface grid around the eye; `cells` = recognised tops."""
+        """Draws the surface grid around the eye (faint red) and the recognised
+        tops: green on that surface, numbered colours on other heights."""
         im = _rgb8(self.img).convert("RGBA")
         over = Image.new("RGBA", im.size)
         d = ImageDraw.Draw(over)
@@ -80,7 +85,18 @@ class Recorder:
                     continue
                 pts = [tuple(p) for p in c]
                 ok = (bx, -1, bz) in cells
-                d.polygon(pts, fill=(0, 255, 0, 60) if ok else None, outline=(0, 255, 0, 200) if ok else (255, 60, 60, 120))
+                d.polygon(pts, fill=(0, 255, 0, 60) if ok else None, outline=(0, 255, 0, 200) if ok else (255, 60, 60, 45))
+        # Recognised tops at other heights (terraces, steps): blue/cyan below, yellow/orange above.
+        for pos in cells:
+            k = pos[1] + 1
+            if k == 0:
+                continue
+            c = face_corners_image(cam, pos, "up")
+            if c is None or np.abs(c).max() > 1e5:
+                continue
+            col = LEVEL_COLOURS[min(abs(k), len(LEVEL_COLOURS)) - 1][0 if k < 0 else 1]
+            d.polygon([tuple(p) for p in c], fill=col + (70,), outline=col + (220,))
+            d.text(tuple(c.mean(axis=0) - 4), f"{k:+d}", fill=(255, 255, 255, 255))
         Image.alpha_composite(im, over).convert("RGB").save(os.path.join(self.folder, f"2-grid-{tag}.png"))
         self.grid_drawn += 1
 

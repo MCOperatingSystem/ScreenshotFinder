@@ -56,7 +56,7 @@ downloaded from Mojang like a launcher does.
 | Find the camera (yaw, pitch, FOV) automatically from the picture's straight block edges | done (within 0.5° on test scenes) |
 | Find flat ground, its block grid and block types automatically, then solve (`find`) | done for screenshots with flat ground near the camera |
 | Walls, slopes and other surfaces as clues | next |
-| Measure plant offsets automatically (world-wide search) | next |
+| Measure flower offsets automatically, search the whole world without a box | done (flowers, saplings, roots and other single-model offset plants; short grass and bamboo next) |
 | App window (drop a screenshot, press Find) | done |
 
 ## Use
@@ -65,7 +65,7 @@ Open **ScreenshotFinder** from the app menu, drop a screenshot on it and press
 Find. Double-click a result to copy its `/tp` command. The same from a terminal:
 
 ```
-screenshotfinder --version 1.21.4 find shot.png --range 5000
+screenshotfinder --version 1.21.4 find shot.png
 screenshotfinder blocks                      # blocks that have random variants
 screenshotfinder rebuild scene.json shot.png --solve
 screenshotfinder solve query.json
@@ -73,9 +73,10 @@ screenshotfinder solve query.json
 
 `find` needs nothing but the picture. It prints a `/tp` command for every
 place that fits (normally exactly one), plus how many false matches to expect
-by chance. Texture variants alone can only be searched in a box
-(`--range` blocks around `--center`, default 2000 around 0,0; about 15 s per
-million columns over the full height on 4 cores). Works best with an F1
+by chance. With 5 or more flowers (or other offset plants) close to the
+camera it searches the whole world; otherwise texture variants alone can only
+be searched in a box (`--range` blocks around `--center`, default 2000 around
+0,0; about 15 s per million columns over the full height on 4 cores). Works best with an F1
 screenshot (no hand or HUD), sharp textures near the camera, and the FOV
 given with `--fov` if it is known.
 
@@ -87,7 +88,10 @@ How `find` gets there:
 3. the block grid on the surface by matching every possible cell against
    every variant of every random-variant block (also gives the block types);
 4. a check by drawing the rebuilt blocks again and comparing them with the
-   picture, then the solver, once for each of the four yaws that look alike.
+   picture;
+5. the offset of every flower standing on that ground, by drawing each plant
+   model at all 16 x 16 offsets and keeping the ones that match;
+6. the solver, once for each of the four yaws that look alike.
 
 `rebuild` does steps 3 to 4 from a hand-written scene file:
 

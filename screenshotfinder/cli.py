@@ -39,11 +39,14 @@ def cmd_find(a):
 
         version = os.path.basename(assets.zip.filename).removesuffix(".jar")
     algo = a.algo or algo_for_version(version)
-    cx, cz = (int(v) for v in a.center.split(","))
-    region = {"x_min": cx - a.range, "x_max": cx + a.range, "y_min": a.y_min, "y_max": a.y_max,
-              "z_min": cz - a.range, "z_max": cz + a.range}
+    region = None
+    if a.range is not None:
+        cx, cz = (int(v) for v in a.center.split(","))
+        region = {"x_min": cx - a.range, "x_max": cx + a.range, "y_min": a.y_min, "y_max": a.y_max,
+                  "z_min": cz - a.range, "z_max": cz + a.range}
     img = np.asarray(Image.open(a.image).convert("RGB"))
-    res = find(img, assets, algo, region, fov=a.fov, progress=lambda m: print(m, file=sys.stderr))
+    res = find(img, assets, algo, region, fov=a.fov, progress=lambda m: print(m, file=sys.stderr),
+               y_range=(a.y_min, a.y_max))
     for n in res.notes:
         print(n, file=sys.stderr)
     if not res.candidates:
@@ -53,7 +56,7 @@ def cmd_find(a):
     for c in res.candidates:
         x, y, z = c.eye
         print(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
-              f"   (from {c.clues} blocks, expected false matches {c.expected_false_matches:.3g})")
+              f"   (from {c.clues} blocks and {c.plants} plants, expected false matches {c.expected_false_matches:.3g})")
 
 
 def cmd_blocks(a):
@@ -100,7 +103,9 @@ def main(argv=None):
     f = sub.add_parser("find", help="find coordinates from a screenshot alone")
     f.add_argument("image")
     f.add_argument("--fov", type=float, default=None, help="vertical FOV from video settings (found automatically if left out)")
-    f.add_argument("--range", type=int, default=2000, help="search this many blocks around --center (default 2000)")
+    f.add_argument("--range", type=int, default=None,
+                   help="search only this many blocks around --center (default: the whole world when 5+ plants "
+                        "are seen, else 2000)")
     f.add_argument("--center", default="0,0", help="x,z to search around (default 0,0)")
     f.add_argument("--y-min", type=int, default=-64)
     f.add_argument("--y-max", type=int, default=320)

@@ -24,7 +24,7 @@ def test_find_from_picture_alone():
     shot, _ = photographer(assets, terrain(), world)
     cam = Camera(7.4, 2.62, -3.3, yaw=15, pitch=40, width=1280, height=720, fov=70)
     region = {"x_min": 0, "x_max": 2500, "y_min": -64, "y_max": 320, "z_min": -2500, "z_max": 0}
-    res = find(shot(cam), assets, "next-int", region, fov=70)
+    res = find(shot(cam), assets, "next-int", region, fov=70, plants=False)
     assert len(res.candidates) == 1, res
     x, y, z = res.candidates[0].eye
     assert abs(x - (cam.x + world[0])) < 0.05

@@ -2,9 +2,8 @@
 
 For each ground cell near the camera, every offset plant model is drawn at a
 few offsets and compared with the picture inside the plant's own pixels. The
-best plant is then drawn at all 16 x 16 horizontal offsets; the offsets that
-fit become a solver clue. Plants with a random height too (short grass,
-ferns) are left out for now.
+best plant is then drawn at all 16 x 16 horizontal offsets (and, for short
+grass and ferns, all 16 heights); the offsets that fit become a solver clue.
 """
 
 from __future__ import annotations
@@ -14,16 +13,14 @@ import numpy as np
 from .assets import Assets
 from .geometry import Camera
 from .models import model_quads, render_quads
-from .offsets import OFFSET_BLOCKS, horizontal
+from .offsets import OFFSET_BLOCKS, horizontal, vertical
 from .variants import DEFAULT_TINT
 
 
 def plant_models(assets: Assets) -> dict[str, str]:
     """Offset plants with one plain model: {block: model}."""
     out = {}
-    for b, (has_y, _, _) in OFFSET_BLOCKS.items():
-        if has_y:
-            continue
+    for b in OFFSET_BLOCKS:
         try:
             bs = assets.blockstate(b)
         except KeyError:
@@ -37,6 +34,11 @@ def plant_models(assets: Assets) -> dict[str, str]:
         if model["elements"] and len(model["elements"]) <= 4:
             out[b] = first["model"]
     return out
+
+
+def _off(block: str, a: int, b: int, c: int = 7):
+    has_y, mh, mv = OFFSET_BLOCKS[block]
+    return (horizontal(a, mh), vertical(c, mv) if has_y else 0.0, horizontal(b, mh))
 
 
 def _draw(assets, cam, model, pos, off, box):
@@ -69,7 +71,7 @@ def _ncc(a, b, mask):
 
 
 def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size: float = 30.0,
-            accept: float = 0.95, tolerance: float = 0.01, min_contrast: float = 0.15, library=None) -> list[dict]:
+            accept: float = 0.93, tolerance: float = 0.01, min_contrast: float = 0.06, library=None) -> list[dict]:
     """Offset clues ({dx, dz, x, y, z, label} with absolute dx/dz) for plants on `ground` cells.
 
     `library` (a ground.TopLibrary) lets cells with an untouched top face be skipped quickly.
@@ -89,6 +91,25 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
 
             cache[k] = (replace(cam, width=w2, height=h2), small)
         return cache[k]
+    # What the ground looks like where its top faces are clearly recognised:
+    # a plant hypothesis must explain the picture better than bare ground.
+    bg, known = None, None
+    if library is not None:
+        from .classify import rectify
+        from .geometry import face_corners_image
+        from .render import render
+
+        tops = {}
+        for g in ground:
+            c = face_corners_image(cam, g, "up")
+            if c is None or (c < 0).any() or (c[:, 0] >= cam.width).any() or (c[:, 1] >= cam.height).any():
+                continue
+            i, sc = library.best_index(rectify(img, c, supersample=2))
+            if sc >= 0.9:
+                tops[g] = library.rgb[i]
+        if tops:
+            bg, ids = render(cam, list((g, "up") for g in tops), lambda p, f: tops[p])
+            known = ids >= 0
     cells = {(x, y + 1, z) for (x, y, z) in ground} | {
         (x + dx, y + 1, z + dz) for (x, y, z) in ground for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))}
     cells -= set(ground)
@@ -127,8 +148,7 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
         # cells and plants get the closer search.
         quick = []
         for block, model in models.items():
-            mh = OFFSET_BLOCKS[block][1]
-            quick.append((max(_ncc(*_pair(crop, _draw(assets, scam, model, pos, (horizontal(a, mh), 0, horizontal(b, mh)), box)))
+            quick.append((max(_ncc(*_pair(crop, _draw(assets, scam, model, pos, _off(block, a, b), box)))
                               for a, b in ((4, 4), (4, 11), (11, 4), (11, 11))), block))
         quick.sort(reverse=True)
         if quick[0][0] < 0.4:
@@ -136,19 +156,35 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
         coarse = [(a, b) for a in (2, 7, 12) for b in (2, 7, 12)]
         best = (-1.0, None)
         for _, block in quick[:5]:
-            model, mh = models[block], OFFSET_BLOCKS[block][1]
-            sc = max(_ncc(*_pair(crop, _draw(assets, scam, model, pos, (horizontal(a, mh), 0, horizontal(b, mh)), box)))
+            model = models[block]
+            sc = max(_ncc(*_pair(crop, _draw(assets, scam, model, pos, _off(block, a, b), box)))
                      for a, b in coarse)
             if sc > best[0]:
                 best = (sc, block)
         if best[0] < accept - 0.15:
             continue
         block = best[1]
-        model, mh = models[block], OFFSET_BLOCKS[block][1]
+        model, has_y = models[block], OFFSET_BLOCKS[block][0]
+
+        def score(a, b, c=7):
+            return _ncc(*_pair(crop, _draw(assets, scam, model, pos, _off(block, a, b, c), box)))
+
         grid = np.full((16, 16), -1.0)
         for a in range(16):
             for b in range(16):
-                grid[a, b] = _ncc(*_pair(crop, _draw(assets, scam, model, pos, (horizontal(a, mh), 0, horizontal(b, mh)), box)))
+                grid[a, b] = score(a, b)
+        ys = []
+        if has_y:
+            # Height next, at the best spot; then the spot again at that height.
+            a0, b0 = np.unravel_index(int(grid.argmax()), grid.shape)
+            col = np.array([score(a0, b0, c) for c in range(16)])
+            c0 = int(col.argmax())
+            ys = [c for c in range(16) if col[c] >= col.max() - tolerance and abs(c - c0) <= 1]
+            for a in range(max(0, a0 - 2), min(16, a0 + 3)):
+                for b in range(max(0, b0 - 2), min(16, b0 + 3)):
+                    grid[a, b] = score(a, b, c0)
+        else:
+            c0 = 7
         top = grid.max()
         # A real plant only fits near one offset; a plant-coloured patch of
         # ground (grass under a grass-tinted fern) fits almost anywhere.
@@ -158,13 +194,56 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
         contrast = top - float(np.median(seen))
         if top < accept or contrast < min_contrast:
             continue
+        if bg is not None:
+            gain = _beats_ground(img, bg, known, assets, cam, model, pos, _off(block, *np.unravel_index(int(grid.argmax()), grid.shape), c0))
+            # Plants tinted like the grass they stand on need proof that they are there at all.
+            if gain is not None and gain < 0.02:
+                continue
+            if gain is None and OFFSET_BLOCKS[block][0]:
+                continue
         ok = np.argwhere(grid >= top - tolerance)
         a0, b0 = np.unravel_index(int(grid.argmax()), grid.shape)
         # Keep only the connected neighbourhood of the best offset.
         ok = [(a, b) for a, b in ok if abs(a - a0) <= 1 and abs(b - b0) <= 1]
         clues.append({"dx": pos[0], "dz": pos[2], "x": sorted({int(a) for a, _ in ok}),
-                      "y": [], "z": sorted({int(b) for _, b in ok}), "label": block, "score": float(top), "contrast": contrast})
+                      "y": ys, "z": sorted({int(b) for _, b in ok}), "label": block, "score": float(top), "contrast": contrast})
     return clues
+
+
+def _beats_ground(img, bg, known, assets, cam, model, pos, off):
+    """How much better the picture matches ground-with-plant than bare ground.
+
+    Compared on pixels where the ground is known; None when the plant hardly
+    covers any such pixels.
+    """
+    h, w = cam.height, cam.width
+    pic = np.zeros((h, w, 3), dtype=np.float32)
+    z = np.full((h, w), np.inf, dtype=np.float32)
+    m = np.zeros((h, w), dtype=bool)
+    render_quads(cam, model_quads(assets, model, pos, off), pic, z, tint=DEFAULT_TINT, mask=m)
+    ys, xs = np.nonzero(m)
+    if ys.size == 0:
+        return None
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    pad = max(4, (y1 - y0) // 4)
+    y0, y1, x0, x1 = max(0, y0 - pad), min(h, y1 + pad), max(0, x0 - pad), min(w, x1 + pad)
+    S = known[y0:y1, x0:x1]
+    plant = m[y0:y1, x0:x1]
+    if (S & plant).sum() < 30:
+        return None
+    seen = img[y0:y1, x0:x1][S]
+    with_plant = np.where(plant[..., None], pic[y0:y1, x0:x1], bg[y0:y1, x0:x1])[S]
+    bare = bg[y0:y1, x0:x1][S]
+    return _lum_corr(seen, with_plant) - _lum_corr(seen, bare)
+
+
+def _lum_corr(a, b):
+    la = a @ np.array([0.299, 0.587, 0.114])
+    lb = b @ np.array([0.299, 0.587, 0.114])
+    la = la - la.mean()
+    lb = lb - lb.mean()
+    d = np.linalg.norm(la) * np.linalg.norm(lb)
+    return float(la @ lb / d) if d > 1e-9 else 0.0
 
 
 def _pair(crop, drawn):

@@ -180,6 +180,7 @@ class TopLibrary:
 
         names = blocks or list(all_random_blocks(assets))
         self.entries = []   # (block, state, variant index)
+        self.rgb = []       # the drawn top face of each entry
         pats = []
         for b in names:
             for state, vars_ in random_variants(assets, b).items():
@@ -188,13 +189,18 @@ class TopLibrary:
                     continue
                 for i, t in enumerate(tops):
                     self.entries.append((b, state, i))
+                    self.rgb.append(t)
                     pats.append(_norm(t))
         self.matrix = np.array(pats).reshape(len(pats), -1) if pats else np.zeros((0, 256))
 
     def best(self, patch: np.ndarray):
+        i, s = self.best_index(patch)
+        return self.entries[i], s
+
+    def best_index(self, patch: np.ndarray):
         s = self.matrix @ _norm(patch).ravel()
         i = int(np.argmax(s))
-        return self.entries[i], float(s[i])
+        return i, float(s[i])
 
 
 def _norm(p: np.ndarray) -> np.ndarray:

@@ -4,7 +4,7 @@ import numpy as np
 
 from mcrand import offset_nibbles, variant4
 from screenshotfinder.models import model_quads, render_quads
-from screenshotfinder.offsets import horizontal
+from screenshotfinder.offsets import horizontal, vertical
 from screenshotfinder.variants import DEFAULT_TINT
 from screenshotfinder.render import render, visible_faces
 from screenshotfinder.variants import face_table
@@ -67,8 +67,9 @@ def photographer_with_plants(assets, blocks, plants, world_origin):
     def shot(cam, noise=0.02):
         img, _, z = render(cam, visible_faces(cam, blocks), patch, return_depth=True)
         for (x, y, zz), block in plants.items():
-            nx, _, nz = offset_nibbles(x + world_origin[0], zz + world_origin[2])
-            off = (horizontal(nx), 0.0, horizontal(nz))
+            nx, ny, nz = offset_nibbles(x + world_origin[0], zz + world_origin[2])
+            dy = vertical(ny) if block in ("minecraft:short_grass", "minecraft:fern") else 0.0
+            off = (horizontal(nx), dy, horizontal(nz))
             render_quads(cam, model_quads(assets, f"minecraft:block/{block.split(':')[1]}", (x, y, zz), off), img, z, tint=DEFAULT_TINT)
         return np.clip(img + np.random.default_rng(0).normal(0, noise, img.shape), 0, 1)
 

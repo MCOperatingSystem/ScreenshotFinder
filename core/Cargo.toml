@@ -1,0 +1,24 @@
+[package]
+name = "screenshotfinder-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Finds Minecraft block coordinates from texture variants and plant offsets"
+
+[lib]
+name = "ssf_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "screenshotfinder-solve"
+path = "src/main.rs"
+
+[dependencies]
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

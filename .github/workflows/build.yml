@@ -32,7 +32,7 @@ jobs:
 
       - name: Python tests
         run: |
-          python3 -m pip install --quiet numpy pillow pytest
+          python3 -m pip install --quiet numpy pillow scipy pytest
           SCREENSHOTFINDER_SOLVER=core/target/x86_64-unknown-linux-musl/release/screenshotfinder-solve \
             python3 -m pytest -q tests
 

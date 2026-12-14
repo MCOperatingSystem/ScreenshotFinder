@@ -53,7 +53,7 @@ downloaded from Mojang like a launcher does.
 | Coordinate solver for texture variants and plant offsets, every version | done |
 | Variant rendering from the game's models, face recogniser, scene renderer and verification | done |
 | Command line: rebuild from a scene file + screenshot, then solve | done |
-| Find the camera (yaw, pitch, FOV) automatically from the picture's straight block edges | next |
+| Find the camera (yaw, pitch, FOV) automatically from the picture's straight block edges | done (within 0.5° on test scenes) |
 | Find the block grid and block types automatically, then measure plant offsets | next |
 | App window for the MCOS Store | after that |
 
@@ -104,7 +104,7 @@ offset values that fit the measurement; an empty list means not measured.
 
 ```
 cd core && cargo build --release      # the solver
-python3 -m pytest tests               # needs numpy, pillow, pytest
+python3 -m pytest tests               # needs numpy, pillow, scipy, pytest
 ```
 
 Packages (.deb, .rpm, Arch) are built and released by CI on every change to `main`.

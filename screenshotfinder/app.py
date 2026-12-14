@@ -55,9 +55,10 @@ class Worker(QObject):
             assets = Assets(jar)
             real = os.path.basename(jar).removesuffix(".jar") if version == "latest" else version
             img = np.asarray(Image.open(path).convert("RGB"))
-            region = {"x_min": cx - rng, "x_max": cx + rng, "y_min": y_min, "y_max": y_max,
-                      "z_min": cz - rng, "z_max": cz + rng}
-            self.done.emit(find(img, assets, algo_for_version(real), region, fov=fov, progress=self.progress.emit))
+            region = None if not rng else {"x_min": cx - rng, "x_max": cx + rng, "y_min": y_min, "y_max": y_max,
+                                           "z_min": cz - rng, "z_max": cz + rng}
+            self.done.emit(find(img, assets, algo_for_version(real), region, fov=fov, progress=self.progress.emit,
+                                y_range=(y_min, y_max)))
         except Exception:
             self.failed.emit(traceback.format_exc())
 
@@ -87,9 +88,12 @@ class Window(QMainWindow):
         self.fov.setValue(70)
         self.center = QLineEdit("0, 0")
         self.range = QSpinBox()
-        self.range.setRange(16, 30_000_000)
-        self.range.setValue(2000)
+        self.range.setRange(0, 30_000_000)
+        self.range.setValue(0)
+        self.range.setSpecialValueText("automatic")
         self.range.setSuffix(" blocks")
+        self.range.setToolTip("Automatic: the whole world when 5 or more plants (flowers, bamboo, ...) are seen, "
+                              "else 2000 blocks around the centre")
         self.y_min = QSpinBox()
         self.y_min.setRange(-64, 320)
         self.y_min.setValue(-64)
@@ -194,7 +198,7 @@ class Window(QMainWindow):
         for c in res.candidates:
             x, y, z = c.eye
             self.results.addItem(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
-                                 f"   ({c.clues} blocks)")
+                                 f"   ({c.clues} blocks, {c.plants} plants)")
 
     def failed(self, msg):
         self._stop()

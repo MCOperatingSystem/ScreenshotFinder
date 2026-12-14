@@ -2,7 +2,10 @@
 
 import numpy as np
 
-from mcrand import variant4
+from mcrand import offset_nibbles, variant4
+from screenshotfinder.models import model_quads, render_quads
+from screenshotfinder.offsets import horizontal
+from screenshotfinder.variants import DEFAULT_TINT
 from screenshotfinder.render import render, visible_faces
 from screenshotfinder.variants import face_table
 
@@ -45,3 +48,28 @@ def photographer(assets, blocks, world_origin):
         return np.clip(img + np.random.default_rng(0).normal(0, noise, img.shape), 0, 1)
 
     return shot, patch
+
+
+def flowers(blocks, seed=3, count=40, kinds=("minecraft:poppy", "minecraft:dandelion", "minecraft:oxeye_daisy")):
+    """Flowers on random grass tops: {(x, y, z): block} (positions of the flower block)."""
+    rng = np.random.default_rng(seed)
+    tops = [p for p, b in blocks.items() if b == GRASS and (p[0], p[1] + 1, p[2]) not in blocks]
+    out = {}
+    for i in rng.choice(len(tops), min(count, len(tops)), replace=False):
+        x, y, z = tops[i]
+        out[(x, y + 1, z)] = kinds[int(rng.integers(len(kinds)))]
+    return out
+
+
+def photographer_with_plants(assets, blocks, plants, world_origin):
+    shot0, patch = photographer(assets, blocks, world_origin)
+
+    def shot(cam, noise=0.02):
+        img, _, z = render(cam, visible_faces(cam, blocks), patch, return_depth=True)
+        for (x, y, zz), block in plants.items():
+            nx, _, nz = offset_nibbles(x + world_origin[0], zz + world_origin[2])
+            off = (horizontal(nx), 0.0, horizontal(nz))
+            render_quads(cam, model_quads(assets, f"minecraft:block/{block.split(':')[1]}", (x, y, zz), off), img, z, tint=DEFAULT_TINT)
+        return np.clip(img + np.random.default_rng(0).normal(0, noise, img.shape), 0, 1)
+
+    return shot

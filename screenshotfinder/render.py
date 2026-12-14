@@ -24,7 +24,7 @@ def visible_faces(cam: Camera, blocks: dict):
     return out
 
 
-def render(cam: Camera, faces, patch_of, background=(0.5, 0.7, 1.0)) -> tuple[np.ndarray, np.ndarray]:
+def render(cam: Camera, faces, patch_of, background=(0.5, 0.7, 1.0), return_depth: bool = False):
     """Renders faces with a z-buffer.
 
     `faces`: list of (block_pos, face). `patch_of(pos, face)` returns the RGB
@@ -77,6 +77,8 @@ def render(cam: Camera, faces, patch_of, background=(0.5, 0.7, 1.0)) -> tuple[np
         zbuf[yy, xx] = tt
         img[yy, xx] = patch[ri, ci] * SHADE[face]
         ids[yy, xx] = i
+    if return_depth:
+        return img, ids, zbuf
     return img, ids
 
 

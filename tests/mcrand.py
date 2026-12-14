@@ -31,3 +31,8 @@ def next_int(seed, bound):
 
 def variant4(x, y, z):
     return next_int(get_seed(x, y, z), 4)
+
+
+def offset_nibbles(x, z):
+    s = get_seed(x, 0, z)
+    return s & 15, (s >> 4) & 15, (s >> 8) & 15

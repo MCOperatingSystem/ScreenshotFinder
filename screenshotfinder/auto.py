@@ -126,8 +126,9 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
             if len(fit.blocks) < 6:
                 note(f"{tag}: only {len(fit.blocks)} block tops recognised (grid score {fit.score:.2f}), skipped")
                 continue
-            rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",))
-            if len(rb.textures) < 6 or rb.verify_score < 0.7:
+            under = {(x, y - d, z) for (x, y, z) in fit.blocks for d in range(1, 4)} - set(fit.blocks)
+            rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",), occluders=under)
+            if len(rb.textures) < 6 or rb.verify_score < 0.6:
                 note(f"{tag}: rebuild check failed ({len(rb.textures)} verified tops, scene match {rb.verify_score:.2f})")
                 if rec:
                     rec.rebuild(fit.camera, rb, [], assets, tag)

@@ -217,7 +217,7 @@ def _norm(p: np.ndarray) -> np.ndarray:
 
 
 def surface_map(img: np.ndarray, cam: Camera, phase_x: float, phase_z: float, radius: int = 10,
-                min_texel_px: float = 1.2):
+                min_texel_px: float = 1.2, geometry: bool = False):
     """Samples the surface y = 0 at every texel centre near the eye.
 
     Returns (map (N, N, 3), valid (N, N)) with map[row, col] at
@@ -244,6 +244,8 @@ def surface_map(img: np.ndarray, cam: Camera, phase_x: float, phase_z: float, ra
     samples = np.zeros((X.size, 3), dtype=np.float32)
     if valid.any():
         samples[valid] = bilinear(img[..., :3], px[valid, 0] - 0.5, px[valid, 1] - 0.5)
+    if geometry:
+        return samples.reshape(n, n, 3), valid.reshape(n, n), px.reshape(n, n, 2), depth.reshape(n, n)
     return samples.reshape(n, n, 3), valid.reshape(n, n)
 
 
@@ -291,7 +293,11 @@ def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plan
                 block, state, _ = lib.entries[t]
                 blocks[(bx, -1, bz)] = block if not state else (block, state)
             if levels:
-                blocks = _other_levels(img, cam, blocks, lib, accept, radius, levels)
+                # Read the ground in 3D, sharpen the camera on everything read, read again.
+                for _ in range(3):
+                    blocks = read_tops(img, cam, lib, accept=accept, levels=levels)
+                    cam = adjust_camera(img, cam, blocks, lib)
+                blocks = read_tops(img, cam, lib, accept=accept, levels=levels)
             best = GroundFit(cam, blocks, float(total[jz, jx]), turn)
         if best is not None:
             fits.append(best)
@@ -299,79 +305,152 @@ def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plan
     return fits
 
 
-def _level_scores(img, cam: Camera, k: int, lib: TopLibrary, radius: int):
-    """Best library match of every block top at y = k (blocks at y = k - 1)."""
+
+def _level_windows(img, cam: Camera, k: int, radius: int):
+    """Every whole block top at y = k (blocks at y = k - 1) near the eye, sampled at
+    its 16 x 16 texel centres: positions, luminance (B, 256), pixel positions
+    (B, 256, 2), depths (B, 256) and on-screen flags (B, 256)."""
     h, w = np.asarray(img).shape[:2]
     eye = Camera(cam.x, cam.y - k, cam.z, yaw=cam.yaw, pitch=cam.pitch, width=w, height=h, fov=cam.fov)
-    # Phase so texel rows start on whole-block borders: x = (i + 0.5) / 16 - radius + floor(cam.x).
     bx0, bz0 = int(np.floor(cam.x)), int(np.floor(cam.z))
     fx, fz = (bx0 - cam.x) * 16, (bz0 - cam.z) * 16
-    m, valid = surface_map(img, eye, fx, fz, radius)
+    m, valid, px, depth = surface_map(img, eye, fx, fz, radius, geometry=True)
     lum = m @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
     n = lum.shape[0] // 16
-    v = lum[:n * 16, :n * 16].reshape(n, 16, n, 16).transpose(0, 2, 1, 3).reshape(n * n, 256).astype(np.float64)
-    ok = valid[:n * 16, :n * 16].reshape(n, 16, n, 16).all(axis=(1, 3)).ravel()
-    out = {}
-    if not ok.any():
-        return out
-    v = v[ok]
-    v -= v.mean(axis=1, keepdims=True)
-    v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
-    sc = v @ lib.matrix.T
-    top = sc.argmax(axis=1)
-    topv = sc[np.arange(len(v)), top]
-    for cell, t, s in zip(np.flatnonzero(ok), top, topv):
-        r, c = divmod(int(cell), n)
-        out[(c - radius + bx0, k - 1, r - radius + bz0)] = (float(s), int(t))
+
+    def blocks_of(a):
+        a = a[:n * 16, :n * 16]
+        return a.reshape(n, 16, n, 16, *a.shape[2:]).swapaxes(1, 2).reshape(n * n, 256, *a.shape[2:])
+
+    pos = [(c - radius + bx0, k - 1, r - radius + bz0) for r in range(n) for c in range(n)]
+    return pos, blocks_of(lum), blocks_of(px), blocks_of(depth), blocks_of(valid)
+
+
+def _column_faces(pos, depth: int = 3):
+    """The top of a ground column and its four sides `depth` blocks down."""
+    x, y, z = pos
+    out = [(pos, "up")]
+    for d in range(depth):
+        for f in ("north", "south", "east", "west"):
+            out.append(((x, y - d, z), f))
     return out
 
 
-def _other_levels(img, cam: Camera, blocks: dict, lib: TopLibrary, accept: float, radius: int, levels: int) -> dict:
-    """Adds recognised tops at other heights; where two claim the same part of the
-    picture, the better match wins (a wrong height never lines texels up)."""
-    found = {pos: (1.0, None) for pos in blocks}
+def read_tops(img, cam: Camera, lib: TopLibrary, accept: float = 0.8, levels: int = 8, radius: int = 24,
+              min_texels: int = 48, rounds: int = 4) -> dict:
+    """Reads the block tops on every height around the grid of `cam` (block borders
+    known, tops whole blocks apart), so terraces, steps and hills are read too.
+
+    Rebuilds the ground in 3D as it goes: a top counts when its visible texels
+    match a block (on screen, not hidden behind what was found so far); then
+    the columns found hide the tops behind them and the rest is read again.
+    Only one top per column.
+    """
+    from .classify import masked_ncc
+    from .render import render
+
+    h, w = np.asarray(img).shape[:2]
+    pos, lum, px, depth, onscreen = [], [], [], [], []
     for k in range(-levels, levels + 1):
-        if k == 0 or cam.y - k < 0.3:
-            continue   # the eye must be above the surface to see its top
-        for pos, (s, t) in _level_scores(img, cam, k, lib, radius).items():
-            if s >= accept:
-                found[pos] = (s, t)
-    # Resolve overlaps in the picture: compare each top's centre against the others' quads.
+        if cam.y - k < 0.3:
+            continue   # a top above the eye shows its underside
+        p, l, x, d, v = _level_windows(img, cam, k, radius)
+        keep = v.sum(axis=1) >= min_texels
+        pos += [q for q, kk in zip(p, keep) if kk]
+        lum.append(l[keep]); px.append(x[keep]); depth.append(d[keep]); onscreen.append(v[keep])
+    if not pos:
+        return {}
+    lum, px, depth, onscreen = (np.concatenate(a) for a in (lum, px, depth, onscreen))
+    xi = np.clip(px[..., 0].astype(int), 0, w - 1)
+    yi = np.clip(px[..., 1].astype(int), 0, h - 1)
+    zbuf = np.full((h, w), np.inf, dtype=np.float32)
+    found: dict = {}
+    columns: set = set()
+    for _ in range(rounds):
+        zb = zbuf[yi, xi]
+        vis = onscreen & (depth <= zb * 1.01 + 0.01)
+        todo = [i for i in range(len(pos)) if (pos[i][0], pos[i][2]) not in columns and vis[i].sum() >= min_texels]
+        if not todo:
+            break
+        sc = masked_ncc(lum[todo], lib.matrix, vis[todo])
+        best = sc.argmax(axis=1)
+        bestv = sc[np.arange(len(todo)), best]
+        new = []
+        for j in np.argsort(-bestv):
+            if bestv[j] < accept:
+                break
+            i = todo[j]
+            x, y, z = pos[i]
+            if (x, z) in columns:
+                continue
+            columns.add((x, z))
+            found[pos[i]] = int(best[j])
+            new.append(pos[i])
+        if not new:
+            break
+        faces = [f for p_ in new for f in _column_faces(p_)]
+        _, _, z_new = render(cam, faces, lambda p_, f: np.ones((1, 1, 3), dtype=np.float32), return_depth=True)
+        zbuf = np.minimum(zbuf, z_new)
+    out = {}
+    for p_, t in found.items():
+        block, state, _ = lib.entries[t]
+        out[p_] = block if not state else (block, state)
+    return out
+
+
+
+def adjust_camera(img, cam: Camera, blocks: dict, lib: TopLibrary, rounds: int = 4) -> Camera:
+    """Fine-tunes the whole camera (angles, FOV, position) so the block tops read so
+    far line up best with the picture, texel for texel. Far tops and tops on other
+    heights are very sensitive to small angle errors, so this lets more of them be read."""
+    import dataclasses
+
+    from .classify import masked_ncc, rectify
     from .geometry import face_corners_image
 
-    quads = {}
-    for pos in found:
-        c = face_corners_image(cam, pos, "up")
-        if c is not None and np.abs(c).max() < 1e5:
-            quads[pos] = c
-    keep = dict(found)
-    items = sorted(quads.items(), key=lambda kv: -found[kv[0]][0])
-    taken = []
-    for pos, q in items:
-        centre = q.mean(axis=0)
-        if any(_inside(centre, tq) or _inside(tq.mean(axis=0), q) for tq in taken):
-            if pos not in blocks:
-                keep.pop(pos, None)
-            continue
-        taken.append(q)
-    out = dict(blocks)
-    for pos, (s, t) in keep.items():
-        if pos in out or t is None:
-            continue
-        block, state, _ = lib.entries[t]
-        out[pos] = block if not state else (block, state)
-    return out
+    h, w = np.asarray(img).shape[:2]
+    tops = list(blocks)
+    if len(tops) < 3:
+        return cam
+    g = np.arange(16) + 0.5
+    cc, rr = np.meshgrid(g, g)
+    lum_w = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
+    def score(c):
+        rows, masks = [], []
+        for pos in tops:
+            q = face_corners_image(c, pos, "up")
+            if q is None or np.abs(q).max() > 1e5:
+                continue
+            from .classify import homography
 
-def _inside(p, quad) -> bool:
-    sign = None
-    for i in range(4):
-        a, b = quad[i], quad[(i + 1) % 4]
-        cr = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
-        if abs(cr) < 1e-9:
-            continue
-        if sign is None:
-            sign = cr > 0
-        elif (cr > 0) != sign:
-            return False
-    return True
+            H = homography(np.array([[0, 0], [16, 0], [16, 16], [0, 16]], dtype=np.float64), q)
+            m = H @ np.stack([cc.ravel(), rr.ravel(), np.ones(256)])
+            x, y = m[0] / m[2], m[1] / m[2]
+            ok = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (m[2] > 0)
+            if ok.sum() < 48:
+                continue
+            rows.append(rectify(img, q, supersample=2) @ lum_w)
+            masks.append(ok)
+        if not rows:
+            return 0.0
+        sc = masked_ncc(np.array(rows).reshape(len(rows), 256), lib.matrix, np.array(masks))
+        best = sc.max(axis=1)
+        wts = np.array(masks).sum(axis=1)
+        return float((best * wts).sum() / wts.sum())
+
+    cur, s = cam, score(cam)
+    steps = {"yaw": 0.3, "pitch": 0.3, "fov": 0.6, "x": 0.03, "y": 0.03, "z": 0.03}
+    for _ in range(rounds):
+        for k, st in steps.items():
+            for sgn in (-1, 1):
+                while True:
+                    c2 = dataclasses.replace(cur, **{k: getattr(cur, k) + sgn * st})
+                    if k == "pitch" and abs(c2.pitch) > 90:
+                        break
+                    s2 = score(c2)
+                    if s2 <= s + 1e-4:
+                        break
+                    cur, s = c2, s2
+        steps = {k: v / 2 for k, v in steps.items()}
+    return cur

@@ -72,22 +72,48 @@ class FaceGuess:
     informative: bool         # False when every variant looks the same here
 
 
-def classify_patch(patch: np.ndarray, variant_patches: list) -> FaceGuess:
+def masked_ncc(x: np.ndarray, refs: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Correlation of each row of x (C, N) with each row of refs (R, N), using only
+    the texels where mask (C, N) is set. Returns (C, R)."""
+    x = np.asarray(x, dtype=np.float64)
+    refs = np.asarray(refs, dtype=np.float64)
+    m = np.asarray(mask, dtype=np.float64)
+    n = np.maximum(m.sum(axis=1), 1.0)[:, None]
+    mx = m * x
+    sx = mx.sum(axis=1)[:, None]
+    sxx = (mx * x).sum(axis=1)[:, None]
+    sl = m @ refs.T
+    sll = m @ (refs * refs).T
+    sxl = mx @ refs.T
+    cov = sxl - sx * sl / n
+    vx = sxx - sx * sx / n
+    vl = sll - sl * sl / n
+    return cov / np.sqrt(np.maximum(vx * vl, 1e-18))
+
+
+def classify_patch(patch: np.ndarray, variant_patches: list, mask: np.ndarray | None = None) -> FaceGuess:
     """Compares a rectified patch against each variant's rendering of the same face.
 
     Uses brightness-normalised correlation so face shading, biome tint and
-    smooth lighting barely matter.
+    smooth lighting barely matter. `mask` (16 x 16) limits it to the texels
+    that are visible.
     """
     groups = equivalence_groups(variant_patches)
-    q = _lum(patch)
-    scored = sorted(
-        ((float((q * _lum(variant_patches[g[0]])).sum()), g) for g in groups),
-        key=lambda t: -t[0],
-    )
+    if mask is not None and not np.all(mask):
+        lum = lambda p: p[..., 0] * 0.299 + p[..., 1] * 0.587 + p[..., 2] * 0.114   # noqa: E731
+        refs = np.array([lum(variant_patches[g[0]]).ravel() for g in groups])
+        sc = masked_ncc(lum(patch).ravel()[None], refs, np.asarray(mask).ravel()[None])[0]
+        scored = sorted(((float(s), g) for s, g in zip(sc, groups)), key=lambda t: -t[0])
+    else:
+        q = _lum(patch)
+        scored = sorted(
+            ((float((q * _lum(variant_patches[g[0]])).sum()), g) for g in groups),
+            key=lambda t: -t[0],
+        )
     scores = [s for s, _ in scored]
     margin = scores[0] - scores[1] if len(scores) > 1 else 0.0
     return FaceGuess([g for _, g in scored], scores, scored[0][1], margin, len(groups) > 1)
 
 
-def classify_face(img, corners, variant_patches: list, size: int = 16) -> FaceGuess:
-    return classify_patch(rectify(img, corners, size), variant_patches)
+def classify_face(img, corners, variant_patches: list, size: int = 16, mask=None) -> FaceGuess:
+    return classify_patch(rectify(img, corners, size), variant_patches, mask)

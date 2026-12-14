@@ -14,8 +14,8 @@ contents:
     type: tree
 overrides:
   deb:
-    depends: [python3, python3-numpy, python3-pil]
+    depends: [python3, python3-numpy, python3-pil, python3-scipy]
   rpm:
-    depends: [python3, python3-numpy, python3-pillow]
+    depends: [python3, python3-numpy, python3-pillow, python3-scipy]
   archlinux:
-    depends: [python, python-numpy, python-pillow]
+    depends: [python, python-numpy, python-pillow, python-scipy]

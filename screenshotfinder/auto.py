@@ -34,6 +34,9 @@ class FindResult:
     notes: list = field(default_factory=list)
 
 
+PICKER_VERSIONS = {"legacy": "1.12.2 or older", "next-long": "1.13 to 1.21.1", "next-int": "1.21.2 or newer"}
+
+
 def _fov_from_texels(img, progress):
     """Camera angles with the FOV the picture shows.
 
@@ -110,6 +113,18 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         note("no flat ground with sharp textures found")
         return out
     lib = library or TopLibrary(assets)
+    jobs = []
+
+    def search(picker, job):
+        tag, where, textures, offsets, box, fit, o = job
+        res = solve(picker, textures, offsets, box)
+        note(f"{tag}: searched {where} ({picker}) with {len(textures)} blocks and {len(offsets)} plants: "
+             f"{len(res['hits'])} matches (expected by chance {res['expected_false_matches']:.3g})")
+        for hit in res["hits"]:
+            eye = (hit["x"] - o[0] + fit.camera.x, hit["y"] - o[1] + fit.camera.y, hit["z"] - o[2] + fit.camera.z)
+            yaw = (fit.camera.yaw + 180) % 360 - 180
+            out.candidates.append(Candidate(eye, yaw, fit.camera.pitch, fit.camera.fov, res["expected_false_matches"],
+                                            len(textures), len(offsets)))
     for plane in planes[:3]:
         progress(f"Fitting the block grid {plane.height:.2f} blocks below the eye")
         yaw, pitch, fv, H, _ = refine(img, ang.yaw, ang.pitch, ang.fov, plane.height, fit_fov=fov is None)
@@ -152,13 +167,21 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                            "z_min": -DEFAULT_BOX, "z_max": DEFAULT_BOX}
             where = "the whole world" if box["x_max"] - box["x_min"] > 1_000_000 else "the search box"
             progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
-            res = solve(algo, rb.textures, offsets, box)
-            note(f"{tag}: searched {where} with {len(rb.textures)} blocks and {len(offsets)} plants: "
-                 f"{len(res['hits'])} matches (expected by chance {res['expected_false_matches']:.3g})")
-            for hit in res["hits"]:
-                eye = (hit["x"] - o[0] + fit.camera.x, hit["y"] - o[1] + fit.camera.y, hit["z"] - o[2] + fit.camera.z)
-                yaw = (fit.camera.yaw + 180) % 360 - 180
-                out.candidates.append(Candidate(eye, yaw, pitch, fv, res["expected_false_matches"], len(rb.textures), len(offsets)))
+            jobs.append((tag, where, rb.textures, offsets, box, fit, o))
+            search(algo, jobs[-1])
         if out.candidates:
             break
+    if not out.candidates and jobs:
+        # The texture picker changed between versions; a screenshot from another version
+        # than the one chosen only matches with its own picker.
+        for alt in [a for a in ("next-int", "next-long", "legacy") if a != algo]:
+            for job in jobs:
+                search(alt, job)
+            if out.candidates:
+                note(f"matched with the {alt} texture picker ({PICKER_VERSIONS[alt]}), not the chosen version's: "
+                     f"the screenshot is probably from Minecraft {PICKER_VERSIONS[alt]}")
+                break
+        if not out.candidates:
+            note("no place in the search box fits with any version's textures: the spot is probably outside it. "
+                 "Set the search centre near where you think it is (or include 5+ flowers for a whole-world search)")
     return out

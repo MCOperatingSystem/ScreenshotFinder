@@ -1,0 +1,217 @@
+"""ScreenshotFinder window: drop a screenshot, press Find."""
+
+from __future__ import annotations
+
+import os
+import sys
+import traceback
+
+import numpy as np
+from PIL import Image
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QGuiApplication, QIcon, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import __version__
+
+VERSIONS = ["latest", "26.4", "1.21.11", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2",
+            "1.17.1", "1.16.5", "1.12.2", "1.8.9"]
+
+
+class Worker(QObject):
+    progress = pyqtSignal(str)
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, path, version, fov, center, rng, y_min, y_max):
+        super().__init__()
+        self.args = (path, version, fov, center, rng, y_min, y_max)
+
+    def run(self):
+        try:
+            from .assets import Assets, find_client_jar
+            from .auto import find
+            from .solver import algo_for_version
+
+            path, version, fov, (cx, cz), rng, y_min, y_max = self.args
+            self.progress.emit(f"Loading Minecraft {version} textures")
+            jar = find_client_jar(version)
+            assets = Assets(jar)
+            real = os.path.basename(jar).removesuffix(".jar") if version == "latest" else version
+            img = np.asarray(Image.open(path).convert("RGB"))
+            region = {"x_min": cx - rng, "x_max": cx + rng, "y_min": y_min, "y_max": y_max,
+                      "z_min": cz - rng, "z_max": cz + rng}
+            self.done.emit(find(img, assets, algo_for_version(real), region, fov=fov, progress=self.progress.emit))
+        except Exception:
+            self.failed.emit(traceback.format_exc())
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ScreenshotFinder")
+        self.setWindowIcon(QIcon.fromTheme("find-location", QIcon.fromTheme("edit-find")))
+        self.setAcceptDrops(True)
+        self.path = None
+        self.thread = None
+
+        self.preview = QLabel("Drop a Minecraft screenshot here\n(F1 screenshots without the HUD work best)")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumSize(480, 270)
+        self.preview.setStyleSheet("QLabel { border: 2px dashed palette(mid); }")
+        pick = QPushButton("Choose screenshot…")
+        pick.clicked.connect(self.choose)
+
+        self.version = QComboBox()
+        self.version.setEditable(True)
+        self.version.addItems(VERSIONS)
+        self.fov = QDoubleSpinBox()
+        self.fov.setRange(0, 110)
+        self.fov.setSpecialValueText("find it")
+        self.fov.setValue(70)
+        self.center = QLineEdit("0, 0")
+        self.range = QSpinBox()
+        self.range.setRange(16, 30_000_000)
+        self.range.setValue(2000)
+        self.range.setSuffix(" blocks")
+        self.y_min = QSpinBox()
+        self.y_min.setRange(-64, 320)
+        self.y_min.setValue(-64)
+        self.y_max = QSpinBox()
+        self.y_max.setRange(-64, 320)
+        self.y_max.setValue(320)
+        ys = QHBoxLayout()
+        ys.addWidget(self.y_min)
+        ys.addWidget(QLabel("to"))
+        ys.addWidget(self.y_max)
+
+        form = QFormLayout()
+        form.addRow("Minecraft version", self.version)
+        form.addRow("Field of view", self.fov)
+        form.addRow("Search around x, z", self.center)
+        form.addRow("Search distance", self.range)
+        form.addRow("Height", ys)
+
+        self.find_btn = QPushButton("Find")
+        self.find_btn.setEnabled(False)
+        self.find_btn.clicked.connect(self.start)
+        self.results = QListWidget()
+        self.results.itemDoubleClicked.connect(lambda it: QGuiApplication.clipboard().setText(it.text().split("   ")[0]))
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(500)
+
+        side = QVBoxLayout()
+        side.addLayout(form)
+        side.addWidget(self.find_btn)
+        side.addWidget(QLabel("Places that fit (double-click copies the /tp command):"))
+        side.addWidget(self.results, 1)
+        side.addWidget(self.log, 1)
+        left = QVBoxLayout()
+        left.addWidget(self.preview, 1)
+        left.addWidget(pick)
+        root = QHBoxLayout()
+        root.addLayout(left, 3)
+        root.addLayout(side, 2)
+        w = QWidget()
+        w.setLayout(root)
+        self.setCentralWidget(w)
+        self.resize(1100, 600)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        urls = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if urls:
+            self.load(urls[0])
+
+    def choose(self):
+        start = os.path.expanduser("~/.minecraft/screenshots")
+        path, _ = QFileDialog.getOpenFileName(self, "Screenshot", start if os.path.isdir(start) else "",
+                                              "Images (*.png *.jpg *.jpeg *.webp)")
+        if path:
+            self.load(path)
+
+    def load(self, path):
+        pm = QPixmap(path)
+        if pm.isNull():
+            self.log.appendPlainText(f"Can't open {path}")
+            return
+        self.path = path
+        self.preview.setPixmap(pm.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
+        self.find_btn.setEnabled(True)
+
+    def start(self):
+        try:
+            cx, cz = (int(float(v)) for v in self.center.text().split(","))
+        except ValueError:
+            self.log.appendPlainText("Search centre must look like: 100, -250")
+            return
+        self.results.clear()
+        self.find_btn.setEnabled(False)
+        fov = self.fov.value() or None
+        self.worker = Worker(self.path, self.version.currentText().strip() or "latest", fov, (cx, cz),
+                             self.range.value(), self.y_min.value(), self.y_max.value())
+        self.thread = QThread()
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self.log.appendPlainText)
+        self.worker.done.connect(self.finished)
+        self.worker.failed.connect(self.failed)
+        self.thread.start()
+
+    def _stop(self):
+        self.thread.quit()
+        self.thread.wait()
+        self.find_btn.setEnabled(True)
+
+    def finished(self, res):
+        self._stop()
+        for n in res.notes:
+            self.log.appendPlainText(n)
+        if not res.candidates:
+            self.log.appendPlainText("No place found. Try a larger search distance, the right version, "
+                                     "or a screenshot with more flat ground close to the camera.")
+        for c in res.candidates:
+            x, y, z = c.eye
+            self.results.addItem(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
+                                 f"   ({c.clues} blocks)")
+
+    def failed(self, msg):
+        self._stop()
+        self.log.appendPlainText(msg)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("ScreenshotFinder")
+    app.setApplicationVersion(__version__)
+    app.setDesktopFileName("io.github.mcoperatingsystem.ScreenshotFinder")
+    win = Window()
+    if len(sys.argv) > 1:
+        win.load(sys.argv[1])
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

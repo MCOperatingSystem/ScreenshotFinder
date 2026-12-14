@@ -12,5 +12,12 @@ install -Dm755 /dev/stdin "$dest/usr/bin/screenshotfinder" <<'SH'
 export PYTHONPATH=/usr/lib/screenshotfinder${PYTHONPATH:+:$PYTHONPATH}
 exec python3 -m screenshotfinder "$@"
 SH
+install -Dm755 /dev/stdin "$dest/usr/bin/screenshotfinder-app" <<'SH'
+#!/bin/sh
+export PYTHONPATH=/usr/lib/screenshotfinder${PYTHONPATH:+:$PYTHONPATH}
+exec python3 -m screenshotfinder.app "$@"
+SH
+install -Dm644 data/io.github.mcoperatingsystem.ScreenshotFinder.desktop \
+    "$dest/usr/share/applications/io.github.mcoperatingsystem.ScreenshotFinder.desktop"
 install -Dm644 LICENSE "$dest/usr/share/licenses/screenshotfinder/LICENSE"
 install -Dm644 README.md "$dest/usr/share/doc/screenshotfinder/README.md"

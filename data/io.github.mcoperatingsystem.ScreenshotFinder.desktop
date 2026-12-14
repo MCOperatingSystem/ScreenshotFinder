@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ScreenshotFinder
+Comment=Find where a Minecraft screenshot was taken
+Exec=screenshotfinder-app %f
+Icon=find-location
+Terminal=false
+Categories=Game;Utility;
+MimeType=image/png;image/jpeg;image/webp;
+Keywords=minecraft;screenshot;coordinates;seed;

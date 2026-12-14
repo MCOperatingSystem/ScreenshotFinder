@@ -1,11 +1,12 @@
 """Command line for ScreenshotFinder.
 
+  screenshotfinder find     SHOT.png [--fov 70] [--range 2000]   fully automatic
   screenshotfinder blocks   [--version V]                list blocks with random variants
   screenshotfinder rebuild  SCENE.json SHOT.png [--solve] rebuild a scene, check it, find coordinates
   screenshotfinder solve    QUERY.json                    run the coordinate solver on a query
 
-A scene file describes the camera and the blocks (see README). Finding the
-camera and blocks automatically from the picture alone is the next stage.
+`find` works from the picture alone. `rebuild` takes a scene file that
+describes the camera and the blocks by hand (see README).
 """
 
 from __future__ import annotations
@@ -26,6 +27,33 @@ from .variants import all_random_blocks
 
 def _assets(version: str) -> Assets:
     return Assets(find_client_jar(version))
+
+
+def cmd_find(a):
+    from .auto import find
+
+    version = a.version
+    assets = _assets(version)
+    if version == "latest":
+        import os
+
+        version = os.path.basename(assets.zip.filename).removesuffix(".jar")
+    algo = a.algo or algo_for_version(version)
+    cx, cz = (int(v) for v in a.center.split(","))
+    region = {"x_min": cx - a.range, "x_max": cx + a.range, "y_min": a.y_min, "y_max": a.y_max,
+              "z_min": cz - a.range, "z_max": cz + a.range}
+    img = np.asarray(Image.open(a.image).convert("RGB"))
+    res = find(img, assets, algo, region, fov=a.fov, progress=lambda m: print(m, file=sys.stderr))
+    for n in res.notes:
+        print(n, file=sys.stderr)
+    if not res.candidates:
+        print("No location found. Try a wider --range, the right --version, or a screenshot "
+              "with more flat ground close to the camera.", file=sys.stderr)
+        sys.exit(2)
+    for c in res.candidates:
+        x, y, z = c.eye
+        print(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
+              f"   (from {c.clues} blocks, expected false matches {c.expected_false_matches:.3g})")
 
 
 def cmd_blocks(a):
@@ -69,6 +97,15 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="screenshotfinder", description="Find where a Minecraft screenshot was taken.")
     p.add_argument("--version", default="latest", help="Minecraft version whose textures to use (default: latest release)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser("find", help="find coordinates from a screenshot alone")
+    f.add_argument("image")
+    f.add_argument("--fov", type=float, default=None, help="vertical FOV from video settings (found automatically if left out)")
+    f.add_argument("--range", type=int, default=2000, help="search this many blocks around --center (default 2000)")
+    f.add_argument("--center", default="0,0", help="x,z to search around (default 0,0)")
+    f.add_argument("--y-min", type=int, default=-64)
+    f.add_argument("--y-max", type=int, default=320)
+    f.add_argument("--algo", default=None, help="variant picker; picked from --version when left out")
+    f.set_defaults(fn=cmd_find)
     sub.add_parser("blocks").set_defaults(fn=cmd_blocks)
     r = sub.add_parser("rebuild")
     r.add_argument("scene")

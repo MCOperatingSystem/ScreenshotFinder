@@ -54,18 +54,42 @@ downloaded from Mojang like a launcher does.
 | Variant rendering from the game's models, face recogniser, scene renderer and verification | done |
 | Command line: rebuild from a scene file + screenshot, then solve | done |
 | Find the camera (yaw, pitch, FOV) automatically from the picture's straight block edges | done (within 0.5° on test scenes) |
-| Find the block grid and block types automatically, then measure plant offsets | next |
-| App window for the MCOS Store | after that |
+| Find flat ground, its block grid and block types automatically, then solve (`find`) | done for screenshots with flat ground near the camera |
+| Walls, slopes and other surfaces as clues | next |
+| Measure plant offsets automatically (world-wide search) | next |
+| App window (drop a screenshot, press Find) | done |
 
 ## Use
 
+Open **ScreenshotFinder** from the app menu, drop a screenshot on it and press
+Find. Double-click a result to copy its `/tp` command. The same from a terminal:
+
 ```
+screenshotfinder --version 1.21.4 find shot.png --range 5000
 screenshotfinder blocks                      # blocks that have random variants
 screenshotfinder rebuild scene.json shot.png --solve
 screenshotfinder solve query.json
 ```
 
-`scene.json` (until the camera and blocks are found automatically):
+`find` needs nothing but the picture. It prints a `/tp` command for every
+place that fits (normally exactly one), plus how many false matches to expect
+by chance. Texture variants alone can only be searched in a box
+(`--range` blocks around `--center`, default 2000 around 0,0; about 15 s per
+million columns over the full height on 4 cores). Works best with an F1
+screenshot (no hand or HUD), sharp textures near the camera, and the FOV
+given with `--fov` if it is known.
+
+How `find` gets there:
+
+1. camera yaw, pitch and FOV from the vanishing points of all straight edges;
+2. heights of flat surfaces below the eye from the 1/16-block rhythm of the
+   texel edges, then yaw, pitch and height sharpened on that rhythm;
+3. the block grid on the surface by matching every possible cell against
+   every variant of every random-variant block (also gives the block types);
+4. a check by drawing the rebuilt blocks again and comparing them with the
+   picture, then the solver, once for each of the four yaws that look alike.
+
+`rebuild` does steps 3 to 4 from a hand-written scene file:
 
 ```json
 {

@@ -40,10 +40,14 @@ class Rebuild:
 
 
 def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_margin: float = 0.05,
-            min_verify: float = 0.6, min_pixels: int = 64, only_faces: tuple | None = None) -> Rebuild:
+            min_verify: float = 0.6, min_pixels: int = 64, only_faces: tuple | None = None,
+            occluders: set | None = None, min_texels: int = 48) -> Rebuild:
     """`blocks`: {(x, y, z): "minecraft:stone" or ("minecraft:grass_block", "snowy=false")}.
 
     Positions may be relative; the solver works on offsets from `origin`.
+    `occluders`: more solid block positions (say the ground under the tops);
+    they only hide parts of faces. Faces cut by the screen edge or partly
+    hidden are read from their visible texels (at least `min_texels`).
     """
     img = np.asarray(img, dtype=np.float32)
     if img.max() > 1.5:
@@ -57,11 +61,15 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
             tables[(name, state)] = next(iter(t.values())) if t else None
         return name, tables[(name, state)]
 
-    faces = visible_faces(cam, blocks)
-    if only_faces:
-        faces = [f for f in faces if f[1] in only_faces]
-    # Draw once with a flat colour to learn which pixels each face owns.
-    _, ids = render(cam, faces, lambda p, f: np.ones((1, 1, 3), dtype=np.float32))
+    solid = dict.fromkeys(occluders or ())
+    solid.update(blocks)
+    every = visible_faces(cam, solid)
+    faces = [f for f in every if f[0] in blocks and (not only_faces or f[1] in only_faces)]
+    # Draw once with a flat colour to learn which pixels each face owns (everything else only hides).
+    mine = set(faces)
+    order = faces + [f for f in every if f not in mine]
+    _, ids = render(cam, order, lambda p, f: np.ones((1, 1, 3), dtype=np.float32))
+    h, w = ids.shape
     origin = min(blocks)
     out = Rebuild(origin=origin)
     chosen: dict = {}
@@ -76,7 +84,12 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
         if owned.sum() < min_pixels:
             continue
         corners = face_corners_image(cam, pos, face)
-        guess = classify_face(img, corners, patches)
+        if corners is None:
+            continue
+        mask = _visible_texels(corners, ids, i)
+        if mask.sum() < min_texels:
+            continue
+        guess = classify_face(img, corners, patches, mask=mask)
         if not guess.informative:
             continue
         variant = guess.best[0]
@@ -93,6 +106,26 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
             })
     out.chosen = chosen
     if chosen:
-        drawn, ids2 = render(cam, list(chosen), lambda p, f: chosen[(p, f)])
-        out.verify_score = compare(drawn, img, ids2 >= 0)
+        # Only the pixels where the chosen faces really show (not hidden behind other ground).
+        drawn, _ = render(cam, list(chosen), lambda p, f: chosen[(p, f)])
+        shown = np.isin(ids, [order.index(k) for k in chosen])
+        out.verify_score = compare(drawn, img, shown)
     return out
+
+
+def _visible_texels(corners, ids, i, size: int = 16) -> np.ndarray:
+    """(size, size) mask of the face's texels whose centre is on screen and owned by face i."""
+    from .classify import homography
+
+    h, w = ids.shape
+    src = np.array([[0, 0], [size, 0], [size, size], [0, size]], dtype=np.float64)
+    H = homography(src, np.asarray(corners, dtype=np.float64))
+    g = np.arange(size) + 0.5
+    cc, rr = np.meshgrid(g, g)
+    m = H @ np.stack([cc.ravel(), rr.ravel(), np.ones(cc.size)])
+    x = np.floor(m[0] / m[2]).astype(int)
+    y = np.floor(m[1] / m[2]).astype(int)
+    ok = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (m[2] > 0)
+    vis = np.zeros(cc.size, dtype=bool)
+    vis[ok] = ids[y[ok], x[ok]] == i
+    return vis.reshape(size, size)

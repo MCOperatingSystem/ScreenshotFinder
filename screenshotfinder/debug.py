@@ -84,19 +84,32 @@ class Recorder:
                 if c is None or np.abs(c).max() > 1e5:
                     continue
                 pts = [tuple(p) for p in c]
-                ok = (bx, -1, bz) in cells
-                d.polygon(pts, fill=(0, 255, 0, 60) if ok else None, outline=(0, 255, 0, 200) if ok else (255, 60, 60, 45))
-        # Recognised tops at other heights (terraces, steps): blue/cyan below, yellow/orange above.
-        for pos in cells:
-            k = pos[1] + 1
-            if k == 0:
-                continue
-            c = face_corners_image(cam, pos, "up")
-            if c is None or np.abs(c).max() > 1e5:
-                continue
-            col = LEVEL_COLOURS[min(abs(k), len(LEVEL_COLOURS)) - 1][0 if k < 0 else 1]
-            d.polygon([tuple(p) for p in c], fill=col + (70,), outline=col + (220,))
-            d.text(tuple(c.mean(axis=0) - 4), f"{k:+d}", fill=(255, 255, 255, 255))
+                if (bx, -1, bz) not in cells:
+                    d.polygon(pts, outline=(255, 60, 60, 45))
+        # Recognised tops: green on the grid's own height, blue/cyan below, yellow/orange above.
+        # Drawn in 3D: only the part of each top that isn't hidden behind other ground found.
+        from .render import render, visible_faces
+
+        others = list(cells)
+        if others:
+            solid = dict.fromkeys((x, y - d, z) for (x, y, z) in cells for d in range(4))
+            faces = visible_faces(cam, solid)
+            _, ids = render(cam, faces, lambda p, f: np.ones((1, 1, 3), dtype=np.float32))
+            fill = np.zeros(ids.shape + (4,), dtype=np.uint8)
+            index = {f: i for i, f in enumerate(faces)}
+            for pos in others:
+                i = index.get((pos, "up"))
+                if i is None:
+                    continue
+                k = pos[1] + 1
+                col = (0, 255, 0) if k == 0 else LEVEL_COLOURS[min(abs(k), len(LEVEL_COLOURS)) - 1][0 if k < 0 else 1]
+                m = ids == i
+                if not m.any():
+                    continue
+                fill[m] = col + (90,)
+                ys, xs = np.nonzero(m)
+                d.text((float(xs.mean()) - 6, float(ys.mean()) - 5), f"{k:+d}", fill=(255, 255, 255, 255))
+            over = Image.alpha_composite(Image.fromarray(fill, "RGBA"), over)
         Image.alpha_composite(im, over).convert("RGB").save(os.path.join(self.folder, f"2-grid-{tag}.png"))
         self.grid_drawn += 1
 

@@ -92,7 +92,14 @@ default; the folder opens when it finishes) or run
   recognised block tops);
 - `3-rebuild-*.png`: the screenshot, the 3D rebuild drawn from the found
   camera (recognised blocks and plants), and the difference between them;
+- `4-closeup-*.png`: the middle of the screenshot over the same part of the
+  rebuild, enlarged, to compare texel by texel;
 - `report.txt`: every step's numbers, including why a guess was dropped.
+
+Screenshots looking straight down at the ground work too: there are no
+vanishing points then, so the texel grid's size and angle are read from the
+picture directly. The FOV is found from the ground's square texels when it
+isn't given; give it only if you are sure (sprinting and flying change it).
 
 How `find` gets there:
 

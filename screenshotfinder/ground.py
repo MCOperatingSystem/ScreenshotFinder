@@ -160,6 +160,8 @@ def refine(img: np.ndarray, yaw: float, pitch: float, fov: float, H: float, fit_
         best = (best_h(*cur[:3], np.array([cur[3]]))[0], cur)
         for dy in np.arange(-span, span + 1e-9, step):
             for dp in np.arange(-span, span + 1e-9, step):
+                if abs(cur[1] + dp) > 90:
+                    continue   # Minecraft's pitch stops at straight up/down
                 for f in fovs:
                     sc, h = best_h(cur[0] + dy, cur[1] + dp, f, hs)
                     if sc > best[0]:

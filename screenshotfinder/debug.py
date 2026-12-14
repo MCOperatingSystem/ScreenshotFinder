@@ -104,8 +104,10 @@ class Recorder:
                        c["y"][len(c["y"]) // 2] if c.get("y") else 7)
             render_quads(cam, model_quads(assets, m, pos, off), drawn, z)
         shot = self.img if self.img.max() <= 1.5 else self.img / 255
+        shot = shot[..., :3]
         known = z < np.inf
-        diff = np.where(known[..., None], np.abs(shot[..., :3] - drawn), 0.3)
+        drawn = _match_colour(drawn, shot, known)
+        diff = np.where(known[..., None], np.abs(shot - drawn), 0.3)
         h, w = shot.shape[:2]
         side = Image.new("RGB", (w * 3, h))
         for i, part in enumerate((shot, drawn, diff * 2)):
@@ -113,6 +115,28 @@ class Recorder:
         if w * 3 > 3000:
             side = side.resize((3000, int(h * 3000 / (w * 3))))
         side.save(os.path.join(self.folder, f"3-rebuild-{tag}.png"))
+        # Close-up of the picture's centre, screenshot over rebuild, to compare texels.
+        ch, cw = min(h, 160), min(w, 240)
+        y0, x0 = (h - ch) // 2, (w - cw) // 2
+        zoom = Image.new("RGB", (cw * 4, ch * 8 + 8))
+        zoom.paste(_rgb8(shot[y0:y0 + ch, x0:x0 + cw]).resize((cw * 4, ch * 4), Image.NEAREST), (0, 0))
+        zoom.paste(_rgb8(drawn[y0:y0 + ch, x0:x0 + cw]).resize((cw * 4, ch * 4), Image.NEAREST), (0, ch * 4 + 8))
+        zoom.save(os.path.join(self.folder, f"4-closeup-{tag}.png"))
         self.note(f"rebuild {tag}: camera eye ({cam.x:.3f}, {cam.y:.3f}, {cam.z:.3f}) yaw {cam.yaw:.2f} pitch {cam.pitch:.2f} "
                   f"fov {cam.fov:.1f}; {len(rb.faces)} faces tried, {len(faces)} recognised, scene match {rb.verify_score:.3f}; "
                   f"{len(plants)} plants: " + ", ".join(f"{p['label'].split(':')[1]}@{p['dx']},{p['dz']}" for p in plants))
+
+
+def _match_colour(drawn, shot, known, sigma: float = 24.0):
+    """Gives the rebuild the screenshot's local colour (biome tint blends, light),
+    so what is left in the difference is texture."""
+    from scipy import ndimage
+
+    m = known.astype(np.float32)
+    wsum = ndimage.gaussian_filter(m, sigma) + 1e-6
+    out = drawn.copy()
+    for c in range(3):
+        a = ndimage.gaussian_filter(shot[..., c] * m, sigma) / wsum
+        b = ndimage.gaussian_filter(drawn[..., c] * m, sigma) / wsum
+        out[..., c] = np.where(known, np.clip(drawn[..., c] * a / np.maximum(b, 1e-3), 0, 1), drawn[..., c])
+    return out

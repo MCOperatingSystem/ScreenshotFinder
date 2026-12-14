@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .assets import Assets
-from .camera_estimate import estimate
-from .ground import Plane, TopLibrary, fit_plane, plane_heights, refine
+from .camera_estimate import estimate, top_down
+from .ground import Plane, TopLibrary, _edges, _resultant, _surface_edges, fit_plane, plane_heights, refine
 from .plants import measure
 from .rebuild import rebuild
 from .solver import WORLD, solve
@@ -34,6 +34,34 @@ class FindResult:
     notes: list = field(default_factory=list)
 
 
+def _fov_from_texels(img, progress):
+    """Camera angles with the FOV the picture shows.
+
+    The vanishing points barely depend on the FOV when the camera faces along
+    a block axis, but the ground's texels are square: only the right FOV makes
+    the 1/16-block rhythm agree across and along the view at one eye height.
+    """
+    edges = _edges(img)
+    hs = np.exp(np.linspace(np.log(0.3), np.log(40.0), 2500))
+    seen = {}
+
+    def score(f):
+        if f not in seen:
+            ang = estimate(img, fov=f)
+            ub, vb = _surface_edges(img, ang.yaw, ang.pitch, f, edges)
+            s = 0.0
+            if ub.size >= 30 and vb.size >= 30:
+                s = float((np.abs(_resultant(ub, hs)) * np.abs(_resultant(vb, hs))).max())
+            seen[f] = (s, ang)
+        return seen[f][0]
+
+    progress("Finding the field of view")
+    best = max(range(30, 111, 10), key=score)
+    for step in (5, 2.5, 1.25):
+        best = max((best - step, best, best + step), key=lambda f: score(f) if 20 <= f <= 120 else -1)
+    return seen[best][1]
+
+
 def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float | None = None,
          library: TopLibrary | None = None, progress=lambda msg: None, plants: bool = True,
          y_range: tuple = (-64, 320), debug_dir: str | None = None) -> FindResult:
@@ -56,16 +84,27 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
             rec.note(msg)
 
     progress("Finding the camera angle")
-    try:
-        ang = estimate(img, fov=fov)
-    except ValueError as e:
-        note(f"camera: {e}")
-        return out
-    note(f"camera: yaw {ang.yaw:.2f} (+ k*90), pitch {ang.pitch:.2f}, fov {ang.fov:.1f}")
+    down = top_down(img, fov)
+    if down:
+        # Straight down at flat ground: no vanishing points, and the FOV can't be seen
+        # (it only scales the eye height, which the solver doesn't use).
+        ang, height = down
+        fov = ang.fov
+        note(f"camera: looking straight down, yaw {ang.yaw:.2f} (+ k*90); ground {height:.2f} below the eye "
+             f"at fov {ang.fov:.0f}")
+        planes = [Plane(height, 0, 0, ang.score)]
+    else:
+        try:
+            ang = estimate(img, fov=fov) if fov else _fov_from_texels(img, progress)
+        except ValueError as e:
+            note(f"camera: {e}")
+            return out
+        note(f"camera: yaw {ang.yaw:.2f} (+ k*90), pitch {ang.pitch:.2f}, fov {ang.fov:.1f}")
     if rec:
         rec.angles(ang.yaw, ang.pitch, ang.fov)
-    progress("Finding flat ground")
-    planes = plane_heights(img, ang.yaw, ang.pitch, ang.fov)
+    if not down:
+        progress("Finding flat ground")
+        planes = plane_heights(img, ang.yaw, ang.pitch, ang.fov)
     note("flat surfaces (eye height above them): " + ", ".join(f"{p.height:.2f} (strength {p.strength:.3f})" for p in planes))
     if not planes:
         note("no flat ground with sharp textures found")

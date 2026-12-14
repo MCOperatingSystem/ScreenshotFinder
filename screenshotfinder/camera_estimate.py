@@ -176,3 +176,55 @@ def estimate(img: np.ndarray, fov: float | None = None) -> CameraAngles:
         if best is None or cur_s > best.score:
             best = CameraAngles(float(cur[0] % 90.0), float(cur[1]), float(cur[2]), float(cur_s))
     return best
+
+
+def top_down(img: np.ndarray, fov: float | None = None):
+    """Camera for a screenshot looking (nearly) straight down at flat ground.
+
+    Such a picture has no vanishing points: every texel border is parallel,
+    and the texel grid has the same size everywhere. Its spacing and angle come
+    from the spectrum of the edge strength. Returns (CameraAngles, eye height
+    above the surface) or None when the picture isn't like that.
+    """
+    g = np.asarray(img, dtype=np.float32)
+    g = g.mean(axis=2) if g.ndim == 3 else g
+    h, w = g.shape
+    fov = fov or 70.0
+
+    def lattice(tile):
+        gx = np.abs(np.diff(tile, axis=1))[:-1]
+        gy = np.abs(np.diff(tile, axis=0))[:, :-1]
+        e = gx + gy
+        e = e - e.mean()
+        m = e.shape[0]
+        win = np.hanning(m)[:, None] * np.hanning(m)[None, :]
+        f = np.abs(np.fft.fftshift(np.fft.fft2(e * win))) ** 2
+        c = m // 2
+        yy, xx = np.mgrid[:m, :m]
+        r = np.hypot(yy - c, xx - c)
+        f[(r < m / 48) | (r > m / 2.05)] = 0   # texels between ~2 and ~48 pixels
+        f[:c + 1, :] = 0                        # the spectrum is symmetric; keep one half
+        i = np.unravel_index(int(np.argmax(f)), f.shape)
+        contrast = f[i] / (np.median(f[f > 0]) + 1e-12)
+        # Sub-bin peak position (centroid of the 3x3 around it).
+        ys, xs = slice(max(i[0] - 1, 0), i[0] + 2), slice(max(i[1] - 1, 0), i[1] + 2)
+        wts = f[ys, xs]
+        fy = (wts * (yy[ys, xs] - c)).sum() / wts.sum()
+        fx = (wts * (xx[ys, xs] - c)).sum() / wts.sum()
+        return m / math.hypot(fy, fx), math.degrees(math.atan2(fy, fx)) % 90.0, contrast
+
+    n = min(h, w, 1024) // 2 * 2
+    period, angle, contrast = lattice(g[h // 2 - n // 2:h // 2 + n // 2, w // 2 - n // 2:w // 2 + n // 2])
+    if contrast < 50 or period < 2.2:   # finer than that the texels alias (and the game mipmaps)
+        return None
+    # Looking straight down, every part of the picture shows the same texel size.
+    q = min(h, w) // 2 // 2 * 2
+    for ty, tx in ((0, 0), (0, w - q), (h - q, 0), (h - q, w - q)):
+        p2, a2, c2 = lattice(g[ty:ty + q, tx:tx + q])
+        da = abs((a2 - angle + 45) % 90 - 45)
+        if c2 < 20 or abs(p2 / period - 1) > 0.04 or da > 1.5:
+            return None
+    foc = (h / 2) / math.tan(math.radians(fov) / 2)
+    height = foc / (16 * period)
+    # The world x axis shows at image angle (180 - yaw) with y pointing down.
+    return CameraAngles((-angle) % 90.0, 90.0, fov, float(contrast)), height

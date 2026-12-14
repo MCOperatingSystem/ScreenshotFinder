@@ -31,8 +31,8 @@ class Camera:
     def basis(self):
         yw, pt = math.radians(self.yaw), math.radians(self.pitch)
         f = np.array([-math.sin(yw) * math.cos(pt), -math.sin(pt), math.cos(yw) * math.cos(pt)])
-        r = np.cross(f, [0.0, 1.0, 0.0])
-        r /= np.linalg.norm(r)
+        # f x up, written out so it stays defined looking straight down (pitch 90).
+        r = np.array([-math.cos(yw), 0.0, -math.sin(yw)])
         u = np.cross(r, f)
         return f, r, u
 

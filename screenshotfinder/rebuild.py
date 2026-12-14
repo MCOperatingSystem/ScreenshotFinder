@@ -39,7 +39,7 @@ class Rebuild:
 
 
 def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_margin: float = 0.05,
-            min_verify: float = 0.6, min_pixels: int = 64) -> Rebuild:
+            min_verify: float = 0.6, min_pixels: int = 64, only_faces: tuple | None = None) -> Rebuild:
     """`blocks`: {(x, y, z): "minecraft:stone" or ("minecraft:grass_block", "snowy=false")}.
 
     Positions may be relative; the solver works on offsets from `origin`.
@@ -57,6 +57,8 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
         return name, tables[(name, state)]
 
     faces = visible_faces(cam, blocks)
+    if only_faces:
+        faces = [f for f in faces if f[1] in only_faces]
     # Draw once with a flat colour to learn which pixels each face owns.
     _, ids = render(cam, faces, lambda p, f: np.ones((1, 1, 3), dtype=np.float32))
     origin = min(blocks)

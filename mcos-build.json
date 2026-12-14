@@ -1,0 +1,8 @@
+{
+  "deps": {
+    "pacman": ["rust", "curl"],
+    "rpm": ["cargo", "rust", "curl"],
+    "deb": ["cargo", "rustc", "curl"]
+  },
+  "build": "packaging/mcos-build.sh"
+}

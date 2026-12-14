@@ -82,4 +82,4 @@ def test_screenshot_to_coordinates(assets):
     region = {"x_min": 0, "x_max": 3000, "y_min": 60, "y_max": 80, "z_min": -3000, "z_max": 0}
     res = solve("next-int", rb.textures, [], region)
     want = {"x": origin[0] + o[0], "y": origin[1] + o[1], "z": origin[2] + o[2]}
-    assert want in res["hits"], res
+    assert want in [{k: h[k] for k in ("x", "y", "z")} for h in res["hits"]], res

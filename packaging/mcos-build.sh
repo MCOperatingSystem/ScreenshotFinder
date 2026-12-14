@@ -1,0 +1,35 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds ScreenshotFinder's package for this system from this code, for the MCOS Store's
+# "Build from source" (see mcos-build.json). Same steps as .github/workflows/build.yml,
+# with the solver built by the local Rust toolchain.
+# Needs MCOS_SYSTEM (rpm, deb or pacman), MCOS_VERSION and MCOS_OUT.
+set -euo pipefail
+root=$(cd "$(dirname -- "$0")/.." && pwd)
+version=${MCOS_VERSION:?} out=${MCOS_OUT:?}
+case ${MCOS_SYSTEM:?} in
+    pacman) format=archlinux ;;
+    rpm | deb) format=$MCOS_SYSTEM ;;
+    *) echo "unknown system: $MCOS_SYSTEM" >&2; exit 2 ;;
+esac
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$root"
+
+(cd core && cargo build --release)
+packaging/install.sh "$work/pkgroot" core/target/release/screenshotfinder-solve
+
+# nfpm makes the package (the same pinned version as CI), checked against its release checksums.
+nfpm_version=2.43.0
+nfpm_file=nfpm_${nfpm_version}_Linux_x86_64.tar.gz
+base=https://github.com/goreleaser/nfpm/releases/download/v$nfpm_version
+curl -fsSL -o "$work/$nfpm_file" "$base/$nfpm_file"
+curl -fsSL -o "$work/checksums.txt" "$base/checksums.txt"
+(cd "$work" && grep " $nfpm_file\$" checksums.txt | sha256sum -c -)
+tar -xzf "$work/$nfpm_file" -C "$work" nfpm
+
+# nfpm.yaml takes the files from ./pkgroot.
+sed "s|src: ./pkgroot/usr/|src: $work/pkgroot/usr/|" packaging/nfpm.yaml > "$work/nfpm.yaml"
+VERSION=$version "$work/nfpm" package -f "$work/nfpm.yaml" -p "$format" -t "$out/"
+ls -l "$out"

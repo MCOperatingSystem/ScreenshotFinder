@@ -36,6 +36,7 @@ class Rebuild:
     faces: list[FaceResult] = field(default_factory=list)
     origin: tuple = (0, 0, 0)
     verify_score: float = 0.0
+    chosen: dict = field(default_factory=dict)   # (pos, face) -> drawn patch of the recognised variant
 
 
 def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_margin: float = 0.05,
@@ -90,6 +91,7 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
                 "dx": pos[0] - origin[0], "dy": pos[1] - origin[1], "dz": pos[2] - origin[2],
                 "weights": t["weights"], "allowed": guess.best, "label": f"{name} {face}",
             })
+    out.chosen = chosen
     if chosen:
         drawn, ids2 = render(cam, list(chosen), lambda p, f: chosen[(p, f)])
         out.verify_score = compare(drawn, img, ids2 >= 0)

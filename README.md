@@ -80,6 +80,20 @@ be searched in a box (`--range` blocks around `--center`, default 2000 around
 screenshot (no hand or HUD), sharp textures near the camera, and the FOV
 given with `--fov` if it is known.
 
+### Verify view
+
+To see what `find` understood, tick **Save a verify view** in the app (on by
+default; the folder opens when it finishes) or run
+`screenshotfinder find shot.png --debug DIR`. The folder gets:
+
+- `1-angles.png`: every straight edge found, coloured by the direction it was
+  matched to (red x, green y, blue z, grey unmatched);
+- `2-grid-*.png`: the block grid laid on the ground for each guess (green =
+  recognised block tops);
+- `3-rebuild-*.png`: the screenshot, the 3D rebuild drawn from the found
+  camera (recognised blocks and plants), and the difference between them;
+- `report.txt`: every step's numbers, including why a guess was dropped.
+
 How `find` gets there:
 
 1. camera yaw, pitch and FOV from the vanishing points of all straight edges;

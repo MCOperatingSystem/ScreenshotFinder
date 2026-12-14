@@ -46,7 +46,9 @@ def cmd_find(a):
                   "z_min": cz - a.range, "z_max": cz + a.range}
     img = np.asarray(Image.open(a.image).convert("RGB"))
     res = find(img, assets, algo, region, fov=a.fov, progress=lambda m: print(m, file=sys.stderr),
-               y_range=(a.y_min, a.y_max))
+               y_range=(a.y_min, a.y_max), debug_dir=a.debug)
+    if a.debug:
+        print(f"Verify view saved in {a.debug}", file=sys.stderr)
     for n in res.notes:
         print(n, file=sys.stderr)
     if not res.candidates:
@@ -109,6 +111,8 @@ def main(argv=None):
     f.add_argument("--center", default="0,0", help="x,z to search around (default 0,0)")
     f.add_argument("--y-min", type=int, default=-64)
     f.add_argument("--y-max", type=int, default=320)
+    f.add_argument("--debug", metavar="DIR", default=None,
+                   help="save the verify view (what each step saw, and a 3D drawing of the rebuild) in DIR")
     f.add_argument("--algo", default=None, help="variant picker; picked from --version when left out")
     f.set_defaults(fn=cmd_find)
     sub.add_parser("blocks").set_defaults(fn=cmd_blocks)

@@ -1,0 +1,118 @@
+"""Verify view: pictures of what `find` saw at each step.
+
+  1-angles.png   straight edges coloured by the axis they were matched to
+                 (red x, green y, blue z); grey edges matched nothing.
+  2-grid.png     the block grid of each surface found, drawn on the screenshot:
+                 green cells were recognised as a block top, red ones were not.
+  3-rebuild.png  screenshot | the rebuilt blocks and plants drawn in 3D from the
+                 camera that was found | difference (dark = agrees).
+  report.txt     every number behind the pictures.
+"""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from .geometry import Camera, face_corners_image
+
+
+def _rgb8(img) -> Image.Image:
+    a = np.asarray(img, dtype=np.float32)
+    if a.max() <= 1.5:
+        a = a * 255
+    return Image.fromarray(np.clip(a[..., :3], 0, 255).astype(np.uint8))
+
+
+class Recorder:
+    def __init__(self, folder: str, img):
+        self.folder = folder
+        os.makedirs(folder, exist_ok=True)
+        self.img = np.asarray(img, dtype=np.float32)
+        self.lines: list[str] = []
+        self.grid_drawn = 0
+
+    def note(self, msg: str):
+        self.lines.append(msg)
+        with open(os.path.join(self.folder, "report.txt"), "w") as f:
+            f.write("\n".join(self.lines) + "\n")
+
+    def angles(self, yaw: float, pitch: float, fov: float):
+        from .camera_estimate import _axes_in_camera, line_segments
+
+        h, w = self.img.shape[:2]
+        mids, dirs, lens = line_segments(self.img)
+        foc = (h / 2) / np.tan(np.radians(fov) / 2)
+        axes = _axes_in_camera(np.array([yaw]), np.array([pitch]))[0]
+        im = _rgb8(self.img).convert("RGB")
+        d = ImageDraw.Draw(im)
+        colours = [(255, 40, 40), (40, 220, 40), (60, 120, 255)]
+        matched = 0
+        for (mx, my), (dx, dy), ln in zip(mids, dirs, lens):
+            best, which = 1.0, None
+            for a in range(3):
+                ax, ay, az = axes[a]
+                vx, vy = foc * ax - mx * az, foc * ay - my * az
+                s = abs(dx * vy - dy * vx) / (np.hypot(vx, vy) + 1e-9)
+                if s < best:
+                    best, which = s, a
+            col = colours[which] if best < 0.03 else (150, 150, 150)
+            matched += best < 0.03
+            x, y = mx + w / 2, h / 2 - my
+            ex, ey = dx * ln / 2, -dy * ln / 2
+            d.line([(x - ex, y - ey), (x + ex, y + ey)], fill=col, width=3)
+        im.save(os.path.join(self.folder, "1-angles.png"))
+        self.note(f"angles: yaw {yaw:.2f} (mod 90) pitch {pitch:.2f} fov {fov:.1f}; "
+                  f"{len(lens)} straight edges, {matched} point at a vanishing point")
+
+    def grid(self, cam: Camera, cells: dict, tag: str, radius: int = 10):
+        """Draws the y = 0 surface grid around the eye; `cells` = recognised tops."""
+        im = _rgb8(self.img).convert("RGBA")
+        over = Image.new("RGBA", im.size)
+        d = ImageDraw.Draw(over)
+        ex, ez = int(np.floor(cam.x)), int(np.floor(cam.z))
+        for bx in range(ex - radius, ex + radius + 1):
+            for bz in range(ez - radius, ez + radius + 1):
+                c = face_corners_image(cam, (bx, -1, bz), "up")
+                if c is None or np.abs(c).max() > 1e5:
+                    continue
+                pts = [tuple(p) for p in c]
+                ok = (bx, -1, bz) in cells
+                d.polygon(pts, fill=(0, 255, 0, 60) if ok else None, outline=(0, 255, 0, 200) if ok else (255, 60, 60, 120))
+        Image.alpha_composite(im, over).convert("RGB").save(os.path.join(self.folder, f"2-grid-{tag}.png"))
+        self.grid_drawn += 1
+
+    def rebuild(self, cam: Camera, rb, plants: list, assets, tag: str):
+        from .models import model_quads, render_quads
+        from .plants import plant_models
+        from .offsets import OFFSET_BLOCKS
+        from .plants import _off
+        from .render import render
+
+        accepted = {(f.pos, f.face) for f in rb.faces if f.accepted}
+        faces = [k for k in rb.chosen if k in accepted]
+        drawn, ids, z = render(cam, faces, lambda p, f: rb.chosen[(p, f)], background=(0, 0, 0), return_depth=True)
+        models = plant_models(assets)
+        for c in plants:
+            m = models.get(c["label"])
+            if m is None:
+                continue
+            pos = (c["dx"], 0, c["dz"])
+            off = _off(c["label"], c["x"][len(c["x"]) // 2], c["z"][len(c["z"]) // 2],
+                       c["y"][len(c["y"]) // 2] if c.get("y") else 7)
+            render_quads(cam, model_quads(assets, m, pos, off), drawn, z)
+        shot = self.img if self.img.max() <= 1.5 else self.img / 255
+        known = z < np.inf
+        diff = np.where(known[..., None], np.abs(shot[..., :3] - drawn), 0.3)
+        h, w = shot.shape[:2]
+        side = Image.new("RGB", (w * 3, h))
+        for i, part in enumerate((shot, drawn, diff * 2)):
+            side.paste(_rgb8(part), (w * i, 0))
+        if w * 3 > 3000:
+            side = side.resize((3000, int(h * 3000 / (w * 3))))
+        side.save(os.path.join(self.folder, f"3-rebuild-{tag}.png"))
+        self.note(f"rebuild {tag}: camera eye ({cam.x:.3f}, {cam.y:.3f}, {cam.z:.3f}) yaw {cam.yaw:.2f} pitch {cam.pitch:.2f} "
+                  f"fov {cam.fov:.1f}; {len(rb.faces)} faces tried, {len(faces)} recognised, scene match {rb.verify_score:.3f}; "
+                  f"{len(plants)} plants: " + ", ".join(f"{p['label'].split(':')[1]}@{p['dx']},{p['dz']}" for p in plants))

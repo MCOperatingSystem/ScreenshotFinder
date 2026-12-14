@@ -62,6 +62,10 @@ def _edges(img: np.ndarray):
         nms |= (d == k) & (mag >= a) & (mag >= b)
     strong = nms & (mag > max(0.04, np.quantile(mag[nms], 0.3)))
     ys, xs = np.nonzero(strong)
+    if ys.size > 25000:
+        # Plenty for the statistics; keeps big screenshots fast.
+        keep = np.random.default_rng(0).choice(ys.size, 25000, replace=False)
+        ys, xs = ys[keep], xs[keep]
     # Unit edge direction in image coordinates with y up (perpendicular to the gradient).
     t = theta[ys, xs]
     ex, ey = np.sin(t), np.cos(t)

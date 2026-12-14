@@ -37,10 +37,19 @@ def _candidate_jars(version: str) -> list[str]:
     return out
 
 
+def _is_client(path: str) -> bool:
+    """A real client jar (not a mod or library that happens to match the name)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return "assets/minecraft/blockstates/stone.json" in z.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 def find_client_jar(version: str, download: bool = True) -> str:
     """Returns a path to the client jar of `version`, downloading it if needed."""
     for p in _candidate_jars(version):
-        if zipfile.is_zipfile(p):
+        if _is_client(p):
             return p
     if not download:
         raise FileNotFoundError(f"no Minecraft {version} client jar found")
@@ -49,7 +58,7 @@ def find_client_jar(version: str, download: bool = True) -> str:
     if version == "latest":
         version = manifest["latest"]["release"]
         for p in _candidate_jars(version):
-            if zipfile.is_zipfile(p):
+            if _is_client(p):
                 return p
     entry = next((v for v in manifest["versions"] if v["id"] == version), None)
     if entry is None:

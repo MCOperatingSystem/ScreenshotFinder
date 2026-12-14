@@ -8,10 +8,11 @@ import traceback
 
 import numpy as np
 from PIL import Image
-from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QGuiApplication, QIcon, QPixmap
+from PyQt6.QtCore import QObject, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -39,9 +40,10 @@ class Worker(QObject):
     done = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, path, version, fov, center, rng, y_min, y_max):
+    def __init__(self, path, version, fov, center, rng, y_min, y_max, debug_dir=None):
         super().__init__()
         self.args = (path, version, fov, center, rng, y_min, y_max)
+        self.debug_dir = debug_dir
 
     def run(self):
         try:
@@ -58,7 +60,7 @@ class Worker(QObject):
             region = None if not rng else {"x_min": cx - rng, "x_max": cx + rng, "y_min": y_min, "y_max": y_max,
                                            "z_min": cz - rng, "z_max": cz + rng}
             self.done.emit(find(img, assets, algo_for_version(real), region, fov=fov, progress=self.progress.emit,
-                                y_range=(y_min, y_max)))
+                                y_range=(y_min, y_max), debug_dir=self.debug_dir))
         except Exception:
             self.failed.emit(traceback.format_exc())
 
@@ -71,6 +73,7 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.path = None
         self.thread = None
+        self.debug_dir = None
 
         self.preview = QLabel("Drop a Minecraft screenshot here\n(F1 screenshots without the HUD work best)")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -111,6 +114,9 @@ class Window(QMainWindow):
         form.addRow("Search around x, z", self.center)
         form.addRow("Search distance", self.range)
         form.addRow("Height", ys)
+        self.verify = QCheckBox("Save a verify view (3D rebuild next to the screenshot)")
+        self.verify.setChecked(True)
+        form.addRow(self.verify)
 
         self.find_btn = QPushButton("Find")
         self.find_btn.setEnabled(False)
@@ -173,8 +179,14 @@ class Window(QMainWindow):
         self.results.clear()
         self.find_btn.setEnabled(False)
         fov = self.fov.value() or None
+        self.debug_dir = None
+        if self.verify.isChecked():
+            import time
+            name = os.path.splitext(os.path.basename(self.path))[0]
+            self.debug_dir = os.path.join(os.path.expanduser("~/Pictures/ScreenshotFinder-verify"),
+                                          f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
         self.worker = Worker(self.path, self.version.currentText().strip() or "latest", fov, (cx, cz),
-                             self.range.value(), self.y_min.value(), self.y_max.value())
+                             self.range.value(), self.y_min.value(), self.y_max.value(), self.debug_dir)
         self.thread = QThread()
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
@@ -187,6 +199,9 @@ class Window(QMainWindow):
         self.thread.quit()
         self.thread.wait()
         self.find_btn.setEnabled(True)
+        if self.debug_dir and os.path.isdir(self.debug_dir):
+            self.log.appendPlainText(f"Verify view saved in {self.debug_dir}")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.debug_dir))
 
     def finished(self, res):
         self._stop()

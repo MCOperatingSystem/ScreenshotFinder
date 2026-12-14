@@ -30,3 +30,49 @@ def test_find_from_picture_alone():
     assert abs(x - (cam.x + world[0])) < 0.05
     assert abs(y - (cam.y + world[1])) < 0.05
     assert abs(z - (cam.z + world[2])) < 0.05
+
+
+def _assets():
+    try:
+        a = Assets(os.environ.get("MC_CLIENT_JAR") or find_client_jar("26.4"))
+        solver_path()
+        return a
+    except Exception as e:
+        pytest.skip(str(e))
+
+
+def test_find_looking_straight_down():
+    """Flat grass seen from above: no vanishing points, only the texel grid."""
+    from scenes import GRASS
+
+    assets = _assets()
+    world = (-321, 90, 654)
+    blocks = {(x, 0, z): GRASS for x in range(-20, 21) for z in range(-20, 21)}
+    shot, _ = photographer(assets, blocks, world)
+    cam = Camera(0.3, 9.0, -0.6, yaw=31, pitch=90, width=960, height=540, fov=70)
+    region = {"x_min": -500, "x_max": 0, "y_min": 60, "y_max": 120, "z_min": 400, "z_max": 900}
+    res = find(shot(cam), assets, "next-int", region, plants=False)
+    assert len(res.candidates) == 1, res.notes
+    x, y, z = res.candidates[0].eye
+    assert abs(x - (cam.x + world[0])) < 0.1
+    assert abs(z - (cam.z + world[2])) < 0.1
+
+
+def test_find_fov_from_texels():
+    """A wide FOV that the vanishing points alone can't tell apart from 70."""
+    from scenes import GRASS
+
+    assets = _assets()
+    world = (1234, 70, -987)
+    blocks = {(x, 0, z): GRASS for x in range(-30, 31) for z in range(-10, 51)}
+    for p in [(0, 0, 8), (2, 0, 8), (0, 0, 10), (2, 0, 10)]:
+        blocks[p] = "minecraft:stone"
+    shot, _ = photographer(assets, blocks, world)
+    cam = Camera(1.3, 1.62, 6.2, yaw=3, pitch=56, width=1280, height=600, fov=90)
+    region = {"x_min": 1200, "x_max": 1300, "y_min": 60, "y_max": 80, "z_min": -1050, "z_max": -950}
+    res = find(shot(cam), assets, "next-int", region, plants=False)
+    best = res.candidates[0]
+    assert abs(best.fov - 90) < 3
+    x, y, z = best.eye
+    assert abs(x - (cam.x + world[0])) < 0.1
+    assert abs(z - (cam.z + world[2])) < 0.1

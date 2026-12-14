@@ -1,0 +1,21 @@
+# One description for the .deb, .rpm and Arch package (built by nfpm in CI).
+name: screenshotfinder
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: games
+maintainer: MC OS <noreply@github.com>
+description: Finds where a Minecraft screenshot was taken from block textures and plant offsets.
+homepage: https://github.com/MCOperatingSystem/ScreenshotFinder
+license: GPL-3.0-or-later
+contents:
+  - src: ./pkgroot/usr/
+    dst: /usr/
+    type: tree
+overrides:
+  deb:
+    depends: [python3, python3-numpy, python3-pil]
+  rpm:
+    depends: [python3, python3-numpy, python3-pillow]
+  archlinux:
+    depends: [python, python-numpy, python-pillow]

@@ -1,0 +1,67 @@
+# Tests ScreenshotFinder, builds it as .deb, .rpm and Arch package, and on every push to
+# main publishes a release (tag v0.1.<run number>) with all three, so the MCOS Store
+# offers the update.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Solver tests
+        working-directory: core
+        run: cargo test --release
+
+      - name: Solver binary (static, runs on any distro)
+        working-directory: core
+        run: cargo build --release --target x86_64-unknown-linux-musl
+
+      - name: Python tests
+        run: |
+          python3 -m pip install --quiet numpy pillow pytest
+          SCREENSHOTFINDER_SOLVER=core/target/x86_64-unknown-linux-musl/release/screenshotfinder-solve \
+            python3 -m pytest -q tests
+
+      - name: Packages
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            version=0.1.$GITHUB_RUN_NUMBER
+          else
+            version=0.0.$GITHUB_RUN_NUMBER
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          packaging/install.sh pkgroot core/target/x86_64-unknown-linux-musl/release/screenshotfinder-solve
+          curl -sSL -o nfpm.tgz https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_x86_64.tar.gz
+          tar xzf nfpm.tgz nfpm
+          mkdir -p out
+          for p in deb rpm archlinux; do
+            VERSION=$version ./nfpm package -f packaging/nfpm.yaml -p $p -t out/
+          done
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshotfinder-packages
+          path: out/*
+
+      - name: Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "ScreenshotFinder v$VERSION" --generate-notes

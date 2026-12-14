@@ -1,0 +1,125 @@
+"""Reads block models and textures from the player's own Minecraft client jar.
+
+Nothing from Minecraft is shipped with ScreenshotFinder: the jar is either one
+already installed (official launcher, Prism, MCOS launcher) or downloaded from
+Mojang's servers the same way a launcher does.
+"""
+
+from __future__ import annotations
+
+import glob
+import io
+import json
+import os
+import urllib.request
+import zipfile
+from functools import lru_cache
+
+import numpy as np
+from PIL import Image
+
+MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "screenshotfinder")
+
+
+def _candidate_jars(version: str) -> list[str]:
+    home = os.path.expanduser("~")
+    pats = [
+        f"{home}/.minecraft/versions/{version}/{version}.jar",
+        f"{home}/.local/share/PrismLauncher/libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar",
+        f"{home}/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar",
+        f"{home}/.local/share/mcos-launcher/**/{version}*.jar",
+        f"{CACHE}/jars/{version}.jar",
+    ]
+    out = []
+    for p in pats:
+        out.extend(glob.glob(p, recursive=True))
+    return out
+
+
+def find_client_jar(version: str, download: bool = True) -> str:
+    """Returns a path to the client jar of `version`, downloading it if needed."""
+    for p in _candidate_jars(version):
+        if zipfile.is_zipfile(p):
+            return p
+    if not download:
+        raise FileNotFoundError(f"no Minecraft {version} client jar found")
+    with urllib.request.urlopen(MANIFEST) as r:
+        manifest = json.load(r)
+    if version == "latest":
+        version = manifest["latest"]["release"]
+        for p in _candidate_jars(version):
+            if zipfile.is_zipfile(p):
+                return p
+    entry = next((v for v in manifest["versions"] if v["id"] == version), None)
+    if entry is None:
+        raise ValueError(f"unknown Minecraft version {version}")
+    with urllib.request.urlopen(entry["url"]) as r:
+        meta = json.load(r)
+    dest = os.path.join(CACHE, "jars", f"{version}.jar")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".part"
+    urllib.request.urlretrieve(meta["downloads"]["client"]["url"], tmp)
+    os.replace(tmp, dest)
+    return dest
+
+
+def _norm(name: str, kind: str) -> str:
+    ns, _, path = name.partition(":") if ":" in name else ("minecraft", "", name)
+    return f"assets/{ns}/{kind}/{path}"
+
+
+class Assets:
+    """Blockstates, models and textures from one client jar."""
+
+    def __init__(self, jar_path: str):
+        self.zip = zipfile.ZipFile(jar_path)
+        self._names = set(self.zip.namelist())
+
+    def _json(self, path: str):
+        return json.loads(self.zip.read(path))
+
+    def blockstate(self, block: str) -> dict:
+        return self._json(_norm(block, "blockstates") + ".json")
+
+    def blocks(self) -> list[str]:
+        pre = "assets/minecraft/blockstates/"
+        return sorted("minecraft:" + n[len(pre):-5] for n in self._names if n.startswith(pre) and n.endswith(".json"))
+
+    @lru_cache(maxsize=None)
+    def model(self, name: str) -> dict:
+        """Model with parents merged: resolved `textures` and the first `elements`."""
+        if ":" not in name:
+            name = "minecraft:" + name
+        path = _norm(name, "models") + ".json"
+        m = self._json(path)
+        textures: dict = {}
+        elements = m.get("elements")
+        if "parent" in m and not m["parent"].endswith("builtin/generated"):
+            parent = self.model(m["parent"])
+            textures.update(parent["textures"])
+            if elements is None:
+                elements = parent["elements"]
+        textures.update(m.get("textures", {}))
+        return {"textures": textures, "elements": elements or []}
+
+    def resolve_texture(self, model: dict, ref: str) -> str | None:
+        seen = set()
+        while ref.startswith("#"):
+            if ref in seen:
+                return None
+            seen.add(ref)
+            ref = model["textures"].get(ref[1:])
+            if ref is None:
+                return None
+        return ref
+
+    @lru_cache(maxsize=None)
+    def texture(self, name: str) -> np.ndarray:
+        """RGBA float array (H, W, 4) in 0..1; first frame of animated textures."""
+        data = self.zip.read(_norm(name, "textures") + ".png")
+        img = Image.open(io.BytesIO(data)).convert("RGBA")
+        w, h = img.size
+        if h > w:
+            img = img.crop((0, 0, w, w))
+        return np.asarray(img, dtype=np.float32) / 255.0

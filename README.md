@@ -1,0 +1,116 @@
+# ScreenshotFinder
+
+Finds where in a Minecraft world a screenshot was taken.
+
+Many blocks (stone, grass, dirt, sand, bedrock, deepslate, netherrack, concrete
+powder, ...) are drawn with one of several rotated or mirrored copies of their
+texture, and flowers, grass, bamboo, pointed dripstone and other plants are
+shifted by a small random amount. Both are picked from the block's coordinates
+alone, not from the world seed. So once the blocks in a screenshot are rebuilt
+with the exact texture variant and plant offset they show, the coordinates can
+be searched for, the way [Blockfinder](https://www.mineseedfinder.com/blockfinder)
+does it, but without clicking every block by hand.
+
+## How it works
+
+1. **Rebuild** the visible blocks as a 3D scene from the screenshot.
+2. **Recognise** every face of a block with random variants: the face is cut
+   out of the picture, straightened, and compared against every variant of that
+   block drawn from the game's own model files (brightness-normalised, so face
+   shading, biome tint and lighting barely matter).
+3. **Verify** the rebuild: the scene is drawn again with the chosen variants and
+   compared with the screenshot face by face. Only faces that pass become clues.
+4. **Search** for coordinates (native solver in `core/`, multithreaded):
+   * texture variants are brute forced inside a region
+     (about 0.5 billion positions a second on 4 cores);
+   * plant offsets only depend on the low 28 bits of x and z, so they are
+     solved for the *whole* 60 million block wide world at once by lifting the
+     answer bit by bit. About 7 plants with clear offsets are enough for one
+     answer worldwide.
+
+The formulas were checked against the decompiled 26.4 client and are tested
+against values produced by running the game's own classes
+(`core/tests/vectors.json`).
+
+| Minecraft version | Variant picker |
+|---|---|
+| 1.12.2 and older | `legacy` |
+| 1.13 to 1.21.1 | `next-long` |
+| 1.21.2 and newer (including 26.x) | `next-int` |
+| Sodium 0.1 to 0.4.1 (MC 1.16 to 1.18.2) | `sodium16` |
+| Sodium 0.4.2 to 0.4.8 (MC 1.19 to 1.19.3) | `sodium19` |
+
+Sodium 0.4.9 and newer uses the game's own picker.
+
+No Minecraft files are shipped: textures and models are read from the player's
+own client jar (official launcher, Prism, MCOS launcher), or the jar is
+downloaded from Mojang like a launcher does.
+
+## Status
+
+| Stage | State |
+|---|---|
+| Coordinate solver for texture variants and plant offsets, every version | done |
+| Variant rendering from the game's models, face recogniser, scene renderer and verification | done |
+| Command line: rebuild from a scene file + screenshot, then solve | done |
+| Find the camera (yaw, pitch, FOV) automatically from the picture's straight block edges | next |
+| Find the block grid and block types automatically, then measure plant offsets | next |
+| App window for the MCOS Store | after that |
+
+## Use
+
+```
+screenshotfinder blocks                      # blocks that have random variants
+screenshotfinder rebuild scene.json shot.png --solve
+screenshotfinder solve query.json
+```
+
+`scene.json` (until the camera and blocks are found automatically):
+
+```json
+{
+  "version": "1.21.4",
+  "camera": {"x": 4.0, "y": 3.62, "z": -1.5, "yaw": -15, "pitch": 35,
+             "width": 1920, "height": 1080, "fov": 70},
+  "blocks": [
+    {"pos": [0, 0, 0], "block": "minecraft:grass_block", "state": "snowy=false"},
+    {"pos": [1, 0, 0], "block": "minecraft:stone"}
+  ],
+  "region": {"x_min": -10000, "x_max": 10000, "y_min": -64, "y_max": 320,
+             "z_min": -10000, "z_max": 10000}
+}
+```
+
+Positions are relative to any block you like; the camera uses the same
+coordinates (eye position). The result lists where that block (0, 0, 0) could be.
+
+A solver query (`screenshotfinder-solve` reads it from a file or stdin):
+
+```json
+{
+  "algo": "next-int",
+  "region": {"x_min": -30000000, "x_max": 30000000, "y_min": -64, "y_max": 320,
+             "z_min": -30000000, "z_max": 30000000},
+  "textures": [{"dx": 0, "dy": 0, "dz": 0, "weights": [1, 1, 1, 1], "allowed": [2]}],
+  "offsets": [{"dx": 3, "dz": -1, "x": [7], "y": [], "z": [11, 12]}]
+}
+```
+
+`allowed` lists the variant indices that fit (a stone side can only tell
+mirrored from not mirrored, so it allows two). Offset lists hold the 4-bit
+offset values that fit the measurement; an empty list means not measured.
+
+## Build
+
+```
+cd core && cargo build --release      # the solver
+python3 -m pytest tests               # needs numpy, pillow, pytest
+```
+
+Packages (.deb, .rpm, Arch) are built and released by CI on every change to `main`.
+
+## Credits
+
+The texture rotation idea and the version table follow
+[TextureRotations](https://github.com/19MisterX98/TextureRotations) by 19MisterX98
+and the Blockfinder tool; the code here is written from the game's own logic.

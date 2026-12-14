@@ -1,0 +1,7 @@
+core/target/
+__pycache__/
+*.pyc
+pkgroot/
+out/
+nfpm
+nfpm.tgz

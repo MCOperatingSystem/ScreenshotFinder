@@ -53,7 +53,7 @@ def find_client_jar(version: str, download: bool = True) -> str:
             return p
     if not download:
         raise FileNotFoundError(f"no Minecraft {version} client jar found")
-    with urllib.request.urlopen(MANIFEST) as r:
+    with urllib.request.urlopen(MANIFEST, timeout=30) as r:
         manifest = json.load(r)
     if version == "latest":
         version = manifest["latest"]["release"]
@@ -63,7 +63,7 @@ def find_client_jar(version: str, download: bool = True) -> str:
     entry = next((v for v in manifest["versions"] if v["id"] == version), None)
     if entry is None:
         raise ValueError(f"unknown Minecraft version {version}")
-    with urllib.request.urlopen(entry["url"]) as r:
+    with urllib.request.urlopen(entry["url"], timeout=30) as r:
         meta = json.load(r)
     dest = os.path.join(CACHE, "jars", f"{version}.jar")
     os.makedirs(os.path.dirname(dest), exist_ok=True)

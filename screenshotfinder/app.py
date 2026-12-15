@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import __version__
+from .messages import parse_center, plain_error
 
 VERSIONS = ["latest", "26.4", "1.21.11", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2",
             "1.17.1", "1.16.5", "1.12.2", "1.8.9"]
@@ -61,8 +62,9 @@ class Worker(QObject):
                                            "z_min": cz - rng, "z_max": cz + rng}
             self.done.emit(find(img, assets, algo_for_version(real), region, fov=fov, progress=self.progress.emit,
                                 y_range=(y_min, y_max), debug_dir=self.debug_dir))
-        except Exception:
-            self.failed.emit(traceback.format_exc())
+        except Exception as e:
+            traceback.print_exc()  # the full story for bug reports, in the terminal
+            self.failed.emit(plain_error(e, self.args[1]))
 
 
 class Window(QMainWindow):
@@ -162,9 +164,13 @@ class Window(QMainWindow):
             self.load(path)
 
     def load(self, path):
+        if self.thread is not None and self.thread.isRunning():
+            self.log.appendPlainText("Still looking at the last screenshot. Wait until it's done.")
+            return
         pm = QPixmap(path)
         if pm.isNull():
-            self.log.appendPlainText(f"Can't open {path}")
+            self.log.appendPlainText(f"Can't open {os.path.basename(path)}: drop a Minecraft "
+                                     "screenshot (.png or .jpg).")
             return
         self.path = path
         self.preview.setPixmap(pm.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
@@ -172,11 +178,12 @@ class Window(QMainWindow):
         self.find_btn.setEnabled(True)
 
     def start(self):
-        try:
-            cx, cz = (int(float(v)) for v in self.center.text().split(","))
-        except ValueError:
-            self.log.appendPlainText("Search centre must look like: 100, -250")
+        place = parse_center(self.center.text())
+        if place is None:
+            self.log.appendPlainText("Type where to search around as x, z (like 100, -250), "
+                                     "or paste the X Y Z from F3.")
             return
+        cx, cz = place
         self.results.clear()
         self.find_btn.setEnabled(False)
         fov = self.fov.value() or None
@@ -220,6 +227,13 @@ class Window(QMainWindow):
     def failed(self, msg):
         self._stop()
         self.log.appendPlainText(msg)
+
+    def closeEvent(self, e):
+        # closing mid-search: quit at once instead of crashing on a running thread
+        if self.thread is not None and self.thread.isRunning():
+            self.hide()
+            os._exit(0)
+        super().closeEvent(e)
 
 
 def main():

@@ -12,6 +12,8 @@ from .ground import Plane, TopLibrary, _edges, _resultant, _surface_edges, fit_p
 from .plants import measure
 from .rebuild import rebuild
 from .solver import WORLD, chance_matches, solve
+from .texels import adjust_to_texels, patterns
+from .texels import read_tops as read_texels
 
 # Without plant offsets only a box can be searched; this is the box when none is given.
 DEFAULT_BOX = 2000
@@ -114,6 +116,7 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         note("no flat ground with sharp textures found")
         return out
     lib = library or TopLibrary(assets)
+    pats = patterns(assets)
     jobs = []
 
     def search(picker, job, use_plants=True, misses=0):
@@ -142,11 +145,33 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                 note(f"{tag}: block tops per height " + ", ".join(f"{k:+d}: {v}" for k, v in sorted(per.items())))
             if rec and rec.grid_drawn < 6:
                 rec.grid(fit.camera, fit.blocks, tag)
+            # Read the grass and stone tops texel by texel from the grid found, on every
+            # height around it; their texel borders also fine-tune the camera.
+            progress(f"Reading block tops texel by texel (yaw {fit.camera.yaw:.1f})")
+            ys = [p[1] + 1 for p in fit.blocks] or [int(round(fit.camera.y - H))]
+            tops = range(min(ys) - 3, min(max(ys) + 4, int(np.floor(fit.camera.y)) + 1))
+            read, _ = read_texels(img, fit.camera, assets, tops, pats=pats)
+            corners_of = {}
+            if read:
+                cam2 = adjust_to_texels(fit.camera, read)
+                read2, _ = read_texels(img, cam2, assets, tops, pats=pats)
+                if len(read2) >= len(read):
+                    read, fit.camera = read2, cam2
+                cols = {(x, z) for (x, _, z) in read}
+                blocks = {p: b for p, b in fit.blocks.items() if (p[0], p[2]) not in cols}
+                blocks.update({p: v[0] for p, v in read.items()})
+                fit.blocks = blocks
+                corners_of = {p: v[2] for p, v in read.items()}
+                note(f"{tag}: {len(read)} grass/stone tops read texel by texel; camera now yaw "
+                     f"{fit.camera.yaw:.2f}, pitch {fit.camera.pitch:.2f}, fov {fit.camera.fov:.1f}")
+                if rec:
+                    rec.texels(read, tag)
             if len(fit.blocks) < 6:
                 note(f"{tag}: only {len(fit.blocks)} block tops recognised (grid score {fit.score:.2f}), skipped")
                 continue
             under = {(x, y - d, z) for (x, y, z) in fit.blocks for d in range(1, 4)} - set(fit.blocks)
-            rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",), occluders=under)
+            rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",), occluders=under,
+                         corners_of=corners_of)
             if len(rb.textures) < 6 or rb.verify_score < 0.6:
                 note(f"{tag}: rebuild check failed ({len(rb.textures)} verified tops, scene match {rb.verify_score:.2f})")
                 if rec:

@@ -41,12 +41,13 @@ class Rebuild:
 
 def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_margin: float = 0.05,
             min_verify: float = 0.6, min_pixels: int = 64, only_faces: tuple | None = None,
-            occluders: set | None = None, min_texels: int = 48) -> Rebuild:
+            occluders: set | None = None, min_texels: int = 48, corners_of: dict | None = None) -> Rebuild:
     """`blocks`: {(x, y, z): "minecraft:stone" or ("minecraft:grass_block", "snowy=false")}.
 
     Positions may be relative; the solver works on offsets from `origin`.
     `occluders`: more solid block positions (say the ground under the tops);
-    they only hide parts of faces. Faces cut by the screen edge or partly
+    they only hide parts of faces. `corners_of`: {position: picture corners of its
+    top} measured texel by texel (texels.py); used instead of the camera's. Faces cut by the screen edge or partly
     hidden are read from their visible texels (at least `min_texels`).
     """
     img = np.asarray(img, dtype=np.float32)
@@ -84,6 +85,8 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
         if owned.sum() < min_pixels:
             continue
         corners = face_corners_image(cam, pos, face)
+        if face == "up" and corners_of and pos in corners_of:
+            corners = np.asarray(corners_of[pos], dtype=np.float64)
         if corners is None:
             continue
         mask = _visible_texels(corners, ids, i)

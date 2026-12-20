@@ -4,6 +4,9 @@
                  (red x, green y, blue z); grey edges matched nothing.
   2-grid.png     the block grid of each surface found, drawn on the screenshot:
                  green cells were recognised as a block top, red ones were not.
+  2-texels.png   block tops read texel by texel: each outline is where the
+                 texels say the block begins and ends; the label is the block
+                 (G grass, S stone) and the texture rotation read (variant).
   3-rebuild.png  screenshot | the rebuilt blocks and plants drawn in 3D from the
                  camera that was found | difference (dark = agrees).
   report.txt     every number behind the pictures.
@@ -112,6 +115,20 @@ class Recorder:
             over = Image.alpha_composite(Image.fromarray(fill, "RGBA"), over)
         Image.alpha_composite(im, over).convert("RGB").save(os.path.join(self.folder, f"2-grid-{tag}.png"))
         self.grid_drawn += 1
+
+    def texels(self, read: dict, tag: str):
+        im = _rgb8(self.img).convert("RGB")
+        d = ImageDraw.Draw(im)
+        for pos, (spec, allowed, q) in read.items():
+            name = spec if isinstance(spec, str) else spec[0]
+            col = (255, 230, 0) if "grass" in name else (0, 220, 255)
+            d.polygon([tuple(map(float, p)) for p in q], outline=col)
+            d.line([tuple(map(float, q[0])), tuple(map(float, q[1]))], fill=(255, 40, 40), width=2)   # north edge
+            m = np.asarray(q).mean(axis=0)
+            d.text((float(m[0]) - 6, float(m[1]) - 5), ("G" if "grass" in name else "S") + "/".join(map(str, allowed)),
+                   fill=col)
+        im.save(os.path.join(self.folder, f"2-texels-{tag}.png"))
+        self.note(f"{tag}: texel reading: {len(read)} tops (red edge = north side of each block)")
 
     def rebuild(self, cam: Camera, rb, plants: list, assets, tag: str):
         from .models import model_quads, render_quads

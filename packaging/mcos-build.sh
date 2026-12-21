@@ -22,7 +22,13 @@ packaging/install.sh "$work/pkgroot" core/target/release/screenshotfinder-solve
 
 # nfpm makes the package (the same pinned version as CI), checked against its release checksums.
 nfpm_version=2.43.0
-nfpm_file=nfpm_${nfpm_version}_Linux_x86_64.tar.gz
+case $(uname -m) in
+    x86_64) nfpm_arch=x86_64 PKG_ARCH=amd64 ;;
+    aarch64) nfpm_arch=arm64 PKG_ARCH=arm64 ;;
+    *) echo "no package for $(uname -m)" >&2; exit 1 ;;
+esac
+export PKG_ARCH
+nfpm_file=nfpm_${nfpm_version}_Linux_$nfpm_arch.tar.gz
 base=https://github.com/goreleaser/nfpm/releases/download/v$nfpm_version
 curl -fsSL -o "$work/$nfpm_file" "$base/$nfpm_file"
 curl -fsSL -o "$work/checksums.txt" "$base/checksums.txt"

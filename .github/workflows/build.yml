@@ -1,6 +1,6 @@
 # Tests ScreenshotFinder, builds it as .deb, .rpm and Arch package, and on every push to
-# main publishes a release (tag v0.1.<run number>) with all three, so the MCOS Store
-# offers the update.
+# main publishes a release (tag v0.1.<run number>) with all three, for Intel/AMD (x86_64)
+# and ARM (aarch64) computers, so the MCOS Store offers the update.
 name: Build
 
 on:
@@ -13,13 +13,24 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            nfpm: x86_64
+            deb: amd64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            nfpm: arm64
+            deb: arm64
     steps:
       - uses: actions/checkout@v4
 
       - name: Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+          rustup toolchain install stable --profile minimal --target ${{ matrix.arch }}-unknown-linux-musl
           sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Solver tests
@@ -28,12 +39,12 @@ jobs:
 
       - name: Solver binary (static, runs on any distro)
         working-directory: core
-        run: cargo build --release --target x86_64-unknown-linux-musl
+        run: cargo build --release --target ${{ matrix.arch }}-unknown-linux-musl
 
       - name: Python tests
         run: |
           python3 -m pip install --quiet numpy pillow scipy pytest
-          SCREENSHOTFINDER_SOLVER=core/target/x86_64-unknown-linux-musl/release/screenshotfinder-solve \
+          SCREENSHOTFINDER_SOLVER=core/target/${{ matrix.arch }}-unknown-linux-musl/release/screenshotfinder-solve \
             python3 -m pytest -q tests
 
       - name: Packages
@@ -44,24 +55,34 @@ jobs:
             version=0.0.$GITHUB_RUN_NUMBER
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          packaging/install.sh pkgroot core/target/x86_64-unknown-linux-musl/release/screenshotfinder-solve
-          curl -sSL -o nfpm.tgz https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_x86_64.tar.gz
+          packaging/install.sh pkgroot core/target/${{ matrix.arch }}-unknown-linux-musl/release/screenshotfinder-solve
+          curl -sSL -o nfpm.tgz https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_${{ matrix.nfpm }}.tar.gz
           tar xzf nfpm.tgz nfpm
           mkdir -p out
           for p in deb rpm archlinux; do
-            VERSION=$version ./nfpm package -f packaging/nfpm.yaml -p $p -t out/
+            VERSION=$version PKG_ARCH=${{ matrix.deb }} ./nfpm package -f packaging/nfpm.yaml -p $p -t out/
           done
           ls -l out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: screenshotfinder-packages
+          name: screenshotfinder-packages-${{ matrix.arch }}
           path: out/*
 
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
       - name: Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION=0.1.$GITHUB_RUN_NUMBER
+          ls -l out
           gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "ScreenshotFinder v$VERSION" --generate-notes

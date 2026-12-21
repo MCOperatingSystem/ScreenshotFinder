@@ -76,9 +76,18 @@ place that fits (normally exactly one), plus how many false matches to expect
 by chance. With 5 or more flowers (or other offset plants) close to the
 camera it searches the whole world; otherwise texture variants alone can only
 be searched in a box (`--range` blocks around `--center`, default 2000 around
-0,0; about 15 s per million columns over the full height on 4 cores). Works best with an F1
-screenshot (no hand or HUD), sharp textures near the camera, and the FOV
-given with `--fov` if it is known.
+0,0; about 15 s per million columns over the full height on 4 cores).
+
+Screenshots of a Discord screenshare work: the game picture is cut out of
+Discord's window (black bars too), the HUD (hotbar, hearts, crosshair, chat) is
+left out of reading, and blocks are found from texel borders when video
+compression has blurred their colours. Blocks near the camera matter most:
+far ones are too small to read after compression.
+
+Blocks read: grass and stone tops find the camera; then every full block whose
+top the game turns at random is read too: dirt, rooted dirt, sand, red sand,
+mycelium, podzol, netherrack, bedrock, deepslate and all 16 concrete powders.
+Plants with random offsets (flowers, grass, ferns, ...) are clues as well.
 
 ### Verify view
 

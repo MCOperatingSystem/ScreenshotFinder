@@ -13,8 +13,9 @@ from .plants import measure
 from .rebuild import rebuild
 from .solver import WORLD, chance_matches, solve
 from .debug import block_map
+from .prep import prepare
 from .ground import GroundFit
-from .texels import adjust_to_texels, camera_from_surface, fov_from_blocks, patterns, read_without_camera, turned
+from .texels import KNOWN, MORE, adjust_to_texels, camera_from_surface, fov_from_blocks, patterns, read_without_camera, turned
 from .texels import read_tops as read_texels
 
 # Without plant offsets only a box can be searched; this is the box when none is given.
@@ -81,6 +82,10 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
     img = np.asarray(img, dtype=np.float32)
     if img.max() > 1.5:
         img = img / 255.0
+    # Most screenshots are of a Discord screenshare: cut the game picture out of
+    # Discord's window and keep the HUD (hotbar, hearts, crosshair, chat) out of reading.
+    full = img.shape[:2]
+    img, hud, (gx0, gy0) = prepare(img)
     out = FindResult()
     rec = None
     if debug_dir:
@@ -93,8 +98,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         if rec:
             rec.note(msg)
 
+    if img.shape[:2] != full:
+        note(f"game picture found at x {gx0}..{gx0 + img.shape[1]}, y {gy0}..{gy0 + img.shape[0]} of the screenshot "
+             f"(Discord window or black bars cut off)")
     lib = library or TopLibrary(assets)
-    pats = patterns(assets)
+    pats = patterns(assets)                 # grass + stone: found without a camera
+    tops_pats = patterns(assets, KNOWN + MORE)   # every randomly turned top, once the camera is known
     h_img, w_img = img.shape[:2]
 
     def straight_edges():
@@ -147,7 +156,7 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
     # them looked up in the remembered rotations, block by block. The camera (with
     # its FOV) is worked out afterwards from the blocks found.
     progress("Finding grass and stone blocks from their colours")
-    surfaces = read_without_camera(img, assets, pats=pats, progress=progress)
+    surfaces = read_without_camera(img, assets, pats=pats, progress=progress, hidden=hud)
     if rec:
         rec.colours(surfaces, pats)
     cam0 = None
@@ -202,24 +211,26 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                 progress(f"Reading block tops texel by texel (yaw {fit.camera.yaw:.1f})")
                 ys = [p[1] + 1 for p in fit.blocks] or ([int(round(fit.camera.y - H))] if H else [-5, 0])
                 tops = range(min(ys) - 3, min(max(ys) + 4, int(np.floor(fit.camera.y)) + 1))
-                read, _ = read_texels(img, fit.camera, assets, tops, pats=pats)
+                read, _ = read_texels(img, fit.camera, assets, tops, pats=tops_pats, hidden=hud)
                 corners_of = {}
+                variants_read = {}
                 if read:
                     cam2 = adjust_to_texels(fit.camera, read)
-                    read2, _ = read_texels(img, cam2, assets, tops, pats=pats)
+                    read2, _ = read_texels(img, cam2, assets, tops, pats=tops_pats, hidden=hud)
                     if len(read2) >= len(read):
                         read, fit.camera = read2, cam2
                     cols = {(x, z) for (x, _, z) in read}
                     # Grass and stone tops are only kept where they were read texel by texel:
                     # the coarse reading can put one on the wrong height (a floor block one
                     # level too low looks almost the same far away).
-                    known = {pat.spec if isinstance(pat.spec, str) else pat.spec[0] for pat in pats}
+                    known = {pat.spec if isinstance(pat.spec, str) else pat.spec[0] for pat in tops_pats}
                     blocks = {p: b for p, b in fit.blocks.items() if (p[0], p[2]) not in cols
                               and (b if isinstance(b, str) else b[0]) not in known}
                     blocks.update({p: v[0] for p, v in read.items()})
                     fit.blocks = blocks
                     corners_of = {p: v[2] for p, v in read.items()}
-                    note(f"{tag}: {len(read)} grass/stone tops read texel by texel; camera now yaw "
+                    variants_read = {p: v[1] for p, v in read.items()}
+                    note(f"{tag}: {len(read)} randomly turned block tops read texel by texel; camera now yaw "
                          f"{fit.camera.yaw:.2f}, pitch {fit.camera.pitch:.2f}, fov {fit.camera.fov:.1f}")
                     if rec:
                         rec.texels(read, tag, fit.camera)
@@ -230,8 +241,10 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     continue
                 under = {(x, y - d, z) for (x, y, z) in fit.blocks for d in range(1, 4)} - set(fit.blocks)
                 rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",), occluders=under,
-                             corners_of=corners_of)
-                if len(rb.textures) < 6 or rb.verify_score < 0.6:
+                             corners_of=corners_of, read=variants_read)
+                # (the whole-scene match is low on blurry video frames; tops read texel by
+                # texel already passed their own check)
+                if len(rb.textures) < 6 or (rb.verify_score < 0.6 and len(variants_read) < 6):
                     note(f"{tag}: rebuild check failed ({len(rb.textures)} verified tops, scene match {rb.verify_score:.2f})")
                     if rec:
                         rec.rebuild(fit.camera, rb, [], assets, tag)

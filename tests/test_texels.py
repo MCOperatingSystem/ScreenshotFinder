@@ -59,3 +59,29 @@ def test_finds_blocks_and_fov_from_colours_alone():
     found = camera_from_surface(surfaces[0], 1280, 720, fov)
     assert abs(found.pitch - 40) < 0.5
     assert abs((found.yaw - 15 + 45) % 90 - 45) < 0.5
+
+
+def test_finds_blocks_in_a_blurry_video_frame():
+    """A Discord screenshare: smaller, softer, compressed. Exact colours are gone, so
+    the texel borders have to give the grid."""
+    try:
+        assets = Assets(os.environ.get("MC_CLIENT_JAR") or find_client_jar("26.4"))
+    except Exception as e:
+        pytest.skip(str(e))
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from screenshotfinder.texels import fov_from_blocks, read_without_camera
+
+    shot, _ = photographer(assets, terrain(), (1234, 70, -987))
+    cam = Camera(7.4, 2.62, -3.3, yaw=15, pitch=40, width=1280, height=720, fov=70)
+    clean = Image.fromarray((shot(cam, noise=0.0) * 255).round().astype(np.uint8))
+    buf = io.BytesIO()
+    clean.resize((1024, 576), Image.BICUBIC).save(buf, "JPEG", quality=70, subsampling=2)
+    img = np.asarray(Image.open(buf).convert("RGB"))
+    surfaces = read_without_camera(img, assets)
+    assert sum(len(s.blocks) for s in surfaces) >= 4
+    fov = fov_from_blocks(surfaces, 1024, 576, 80.0)
+    assert abs(fov - 70) < 3

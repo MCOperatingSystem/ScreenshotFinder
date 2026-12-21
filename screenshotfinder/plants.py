@@ -205,7 +205,7 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
         a0, b0 = np.unravel_index(int(grid.argmax()), grid.shape)
         # Keep only the connected neighbourhood of the best offset.
         ok = [(a, b) for a, b in ok if abs(a - a0) <= 1 and abs(b - b0) <= 1]
-        clues.append({"dx": pos[0], "dz": pos[2], "x": sorted({int(a) for a, _ in ok}),
+        clues.append({"dx": pos[0], "dy": pos[1], "dz": pos[2], "x": sorted({int(a) for a, _ in ok}),
                       "y": ys, "z": sorted({int(b) for _, b in ok}), "label": block, "score": float(top), "contrast": contrast})
     return clues
 

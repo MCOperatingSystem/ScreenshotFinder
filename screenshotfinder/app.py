@@ -77,7 +77,7 @@ class Window(QMainWindow):
         self.thread = None
         self.debug_dir = None
 
-        self.preview = QLabel("Drop a Minecraft screenshot here\n(F1 screenshots without the HUD work best)")
+        self.preview = QLabel("Drop a Minecraft screenshot here\n(a screenshot of a Discord screenshare works too)")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumSize(480, 270)
         self.preview.setStyleSheet("QLabel { border: 2px dashed palette(mid); }")

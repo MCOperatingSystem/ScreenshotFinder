@@ -136,7 +136,7 @@ class Recorder:
                 m = q.mean(axis=0)
                 name = pats[bl.pattern].spec
                 name = name if isinstance(name, str) else name[0]
-                d.text((float(m[0]) - 6, float(m[1]) - 5), ("grass" if "grass" in name else "stone") + f" rot {bl.group}", fill=col)
+                d.text((float(m[0]) - 6, float(m[1]) - 5), _short(name) + f" rot {bl.group}", fill=col)
         im.save(os.path.join(self.folder, "0-colours.png"))
         self.note(f"colours alone: {sum(len(s.blocks) for s in surfaces)} block tops on {len(surfaces)} surfaces")
 
@@ -146,7 +146,7 @@ class Recorder:
         d = ImageDraw.Draw(im)
         for pos, (spec, allowed, q) in read.items():
             name = spec if isinstance(spec, str) else spec[0]
-            col = (255, 230, 0) if "grass" in name else (0, 220, 255)
+            col = (255, 230, 0) if "grass" in name else (0, 220, 255) if "stone" in name else (255, 120, 255)
             d.polygon([tuple(map(float, p)) for p in q], outline=col)
             d.line([tuple(map(float, q[0])), tuple(map(float, q[1]))], fill=(255, 40, 40), width=2)   # north edge
             m = np.asarray(q).mean(axis=0)
@@ -154,7 +154,7 @@ class Recorder:
             dh = None if feet is None else round(pos[1] + 1 - feet)   # top face vs the player's feet
             qa = np.asarray(q, dtype=float)
             if min(np.linalg.norm(qa - np.roll(qa, 1, axis=0), axis=1)) >= 70:
-                label = ("grass" if "grass" in name else "stone") + f" rot {rot}" + ("" if dh is None else f"\nheight {dh:+d}")
+                label = _short(name) + f" rot {rot}" + ("" if dh is None else f"\nheight {dh:+d}")
             else:   # small on screen: short form
                 label = f"r{rot}" + ("" if dh is None else f" h{dh:+d}")
             d.multiline_text((float(m[0]), float(m[1])), label, fill=col, anchor="mm", align="center")
@@ -217,6 +217,11 @@ class Recorder:
         self.note(f"rebuild {tag}: camera eye ({cam.x:.3f}, {cam.y:.3f}, {cam.z:.3f}) yaw {cam.yaw:.2f} pitch {cam.pitch:.2f} "
                   f"fov {cam.fov:.1f}; {len(rb.faces)} faces tried, {len(faces)} recognised, scene match {rb.verify_score:.3f}; "
                   f"{len(plants)} plants: " + ", ".join(f"{p['label'].split(':')[1]}@{p['dx']},{p['dz']}" for p in plants))
+
+
+def _short(name: str) -> str:
+    """minecraft:red_concrete_powder -> red concrete powder"""
+    return name.split(":")[-1].replace("_block", "").replace("_", " ")
 
 
 def _side_textures(assets):

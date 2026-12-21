@@ -41,7 +41,8 @@ class Rebuild:
 
 def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_margin: float = 0.05,
             min_verify: float = 0.6, min_pixels: int = 64, only_faces: tuple | None = None,
-            occluders: set | None = None, min_texels: int = 48, corners_of: dict | None = None) -> Rebuild:
+            occluders: set | None = None, min_texels: int = 48, corners_of: dict | None = None,
+            read: dict | None = None) -> Rebuild:
     """`blocks`: {(x, y, z): "minecraft:stone" or ("minecraft:grass_block", "snowy=false")}.
 
     Positions may be relative; the solver works on offsets from `origin`.
@@ -92,20 +93,24 @@ def rebuild(img: np.ndarray, cam: Camera, blocks: dict, assets: Assets, min_marg
         mask = _visible_texels(corners, ids, i)
         if mask.sum() < min_texels:
             continue
-        guess = classify_face(img, corners, patches, mask=mask)
-        if not guess.informative:
-            continue
-        variant = guess.best[0]
+        if face == "up" and read and pos in read:
+            best, margin = list(read[pos]), 1.0
+        else:
+            guess = classify_face(img, corners, patches, mask=mask)
+            if not guess.informative:
+                continue
+            best, margin = guess.best, guess.margin
+        variant = best[0]
         chosen[(pos, face)] = patches[variant]
         # Verify: draw only this face with the chosen variant and compare its pixels.
         drawn, _ = render(cam, [(pos, face)], lambda p, f: patches[variant])
         score = compare(drawn, img, owned)
-        ok = guess.margin >= min_margin and score >= min_verify
-        out.faces.append(FaceResult(pos, face, name, guess.best, guess.margin, score, ok))
+        ok = margin >= min_margin and (score >= min_verify or margin >= 1.0)
+        out.faces.append(FaceResult(pos, face, name, best, margin, score, ok))
         if ok:
             out.textures.append({
                 "dx": pos[0] - origin[0], "dy": pos[1] - origin[1], "dz": pos[2] - origin[2],
-                "weights": t["weights"], "allowed": guess.best, "label": f"{name} {face}",
+                "weights": t["weights"], "allowed": best, "label": f"{name} {face}",
             })
     out.chosen = chosen
     if chosen:

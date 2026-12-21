@@ -29,11 +29,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy import ndimage
 
 from .variants import equivalence_groups, random_variants, render_face
 
 # The blocks read this way: grass block tops and stone.
 KNOWN = (("minecraft:grass_block", "snowy=false"), ("minecraft:stone", None))
+
+# Names before the 1.13 flattening (1.8.9 - 1.12.2 jars).
+OLD_NAMES = {"minecraft:grass_block": ("minecraft:grass",)}
+
+# Every other full block whose top the game turns at random (checked against the
+# 26.4 blockstates: a list of models to pick from). Read once the camera is known,
+# where it is clear which faces are tops (the side of a dirt cliff shows the same
+# texture as a dirt top). Blocks the version doesn't have are skipped.
+MORE = (("minecraft:dirt", None), ("minecraft:sand", None), ("minecraft:red_sand", None),
+        ("minecraft:mycelium", "snowy=false"), ("minecraft:podzol", "snowy=false"),
+        ("minecraft:rooted_dirt", None), ("minecraft:netherrack", None), ("minecraft:bedrock", None),
+        ("minecraft:deepslate", "axis=y")) + tuple(
+    (f"minecraft:{c}_concrete_powder", None) for c in (
+        "white", "light_gray", "gray", "black", "brown", "red", "orange", "yellow",
+        "lime", "green", "cyan", "light_blue", "blue", "purple", "magenta", "pink"))
 
 LUM = np.array([0.299, 0.587, 0.114])
 
@@ -48,6 +64,12 @@ class Pattern:
     tinted: bool        # coloured by the biome (grass)
 
     @property
+    def chroma(self) -> np.ndarray:
+        """Mean colour with brightness taken out (light level and shade change brightness only)."""
+        c = self.rgb.reshape(-1, 3).mean(axis=0)
+        return c / max(c.sum(), 1e-9)
+
+    @property
     def texel(self) -> np.ndarray:
         return self.rgb @ LUM
 
@@ -55,7 +77,15 @@ class Pattern:
 def patterns(assets, blocks=KNOWN) -> list[Pattern]:
     out = []
     for name, state in blocks:
-        rv = random_variants(assets, name, state)
+        rv = None
+        for nm in (name,) + OLD_NAMES.get(name, ()):
+            try:
+                rv = random_variants(assets, nm, state)
+            except Exception:       # no such block in this version
+                rv = None
+            if rv:
+                name = nm
+                break
         if not rv:
             continue
         vars_ = next(iter(rv.values()))
@@ -70,6 +100,18 @@ def patterns(assets, blocks=KNOWN) -> list[Pattern]:
 
 
 # ---------------------------------------------------------------- helpers
+
+def _colour_mean_fits_all(pat, c: np.ndarray) -> np.ndarray:
+    """Reader._colour_mean_fits for many mean colours (rows of c) at once."""
+    m = c.mean(axis=1)
+    if pat.tinted:      # grass: coloured by the biome, more green than blue
+        sat = (c.max(axis=1) - c.min(axis=1)) / np.maximum(m, 1e-9)
+        ok = (sat > 0.15) & (c[:, 1] >= c[:, 2])
+    else:               # the texture's own colour, any brightness (video shifts it a little)
+        ch = c / np.maximum(c.sum(axis=1, keepdims=True), 1e-9)
+        ok = np.abs(ch - pat.chroma).max(axis=1) < 0.04
+    return ok & (m >= 0.03)
+
 
 def _sample(a: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Bilinear sample of a 2D array at pixel positions (pixel centres at .5)."""
@@ -119,6 +161,7 @@ class Block:
     score: float        # how well the remembered colours fit (correlation)
     margin: float       # ahead of the next best rotation
     texels: int         # texels read
+    small: bool = False  # read pixel by pixel (texels under ~1.5 px): borders less exact
 
 
 @dataclass
@@ -157,6 +200,7 @@ class Reader:
         self.min_px = min_px
         self.h, self.w = self.lum.shape
         self.covered = np.zeros((self.h, self.w), dtype=bool)
+        self.small_ok = False
         # every rotation of every block, also turned on the screen grid (k quarter turns):
         # without a camera the grid's s and t can point any way along the block's sides
         self.rows = [(p, g, k) for k in range(4) for p, pat in enumerate(pats) for g in range(len(pat.groups))]
@@ -199,13 +243,7 @@ class Reader:
 
     @staticmethod
     def _colour_mean_fits(pat: Pattern, c: np.ndarray) -> bool:
-        m = c.mean()
-        if m < 0.03:
-            return False
-        sat = (c.max() - c.min()) / m
-        if pat.tinted:
-            return sat > 0.15 and c[1] >= c[2]     # grass: coloured, more green than blue
-        return sat < 0.2                           # stone: grey
+        return bool(_colour_mean_fits_all(pat, np.asarray(c, dtype=np.float64)[None])[0])
 
     def match(self, lum, ok, turn: int = 0):
         """Correlation of the texels read with each remembered rotation (seen with the
@@ -228,7 +266,10 @@ class Reader:
     def classify(self, H, i: int, j: int, min_texels: int = 96, turn: int = 0):
         lum, rgb, ok = self.read_block(H, i, j)
         if ok.sum() < min_texels:
-            return None
+            # Texels under ~1.5 px (far away, or a screenshare at 720p): compare the
+            # block pixel by pixel with each rotation drawn at that size instead
+            # (only once the grid is settled: their borders can't pull it).
+            return self.classify_pixels(H, i, j, turn) if self.small_ok else None
         rows = self._turn(turn)
         sc = self.match(lum, ok, turn)
         fits = [k for k, r in enumerate(rows) if self._colour_fits(self.pats[self.rows[r][0]], rgb, ok)]
@@ -238,6 +279,50 @@ class Reader:
         second = max((sc[k] for k in range(len(sc)) if not self.same[rows[best], rows[k]]), default=-1.0)
         p, g, _ = self.rows[rows[best]]
         return Block(p, g, float(sc[best]), float(sc[best] - second), int(ok.sum()))
+
+    def classify_pixels(self, H, i: int, j: int, turn: int = 0, min_px: int = 40, sub: int = 3,
+                        blur: float = 0.6):
+        """classify() for blocks drawn small: every pixel of the block's top, each
+        rotation averaged over that pixel's area and softened like the picture."""
+        X, Y, W = _apply(H, np.array([16 * i, 16 * i + 16, 16 * i + 16, 16 * i]), np.array([16 * j, 16 * j, 16 * j + 16, 16 * j + 16]))
+        if (W <= 0).any():
+            return None
+        x0, x1 = int(np.floor(X.min())) - 1, int(np.ceil(X.max())) + 1
+        y0, y1 = int(np.floor(Y.min())) - 1, int(np.ceil(Y.max())) + 1
+        if x0 < 0 or y0 < 0 or x1 > self.w or y1 > self.h or (x1 - x0) * (y1 - y0) > 4000:
+            return None
+        Hi = np.linalg.inv(H)
+        o = (np.arange(sub) + 0.5) / sub
+        xs = (np.arange(x0, x1)[None, :, None, None] + o[None, None, None, :])
+        ys = (np.arange(y0, y1)[:, None, None, None] + o[None, None, :, None])
+        xs, ys = np.broadcast_arrays(xs, ys)
+        S, T, _ = _apply(Hi, xs, ys)
+        S, T = S - 16 * i, T - 16 * j
+        inside = (S >= 0) & (S < 16) & (T >= 0) & (T < 16)
+        full = inside.all(axis=(2, 3)) & ~self.covered[y0:y1, x0:x1]
+        if full.sum() < min_px:
+            return None
+        idx = (np.clip(T, 0, 15.999).astype(int) * 16 + np.clip(S, 0, 15.999).astype(int))
+        rows = self._turn(turn)
+        table = self.table[rows]                                    # (R, 256)
+        ref = table[:, idx].mean(axis=(3, 4))                       # (R, h, w)
+        if blur > 0:
+            wgt = ndimage.gaussian_filter(inside.mean(axis=(2, 3)), blur)
+            ref = np.stack([ndimage.gaussian_filter(r * inside.mean(axis=(2, 3)), blur) for r in ref]) / np.maximum(wgt, 1e-6)
+        m = full.ravel()
+        x = self.lum[y0:y1, x0:x1].ravel()[m].astype(np.float64)
+        R = ref.reshape(len(rows), -1)[:, m]
+        xc = x - x.mean()
+        rc = R - R.mean(axis=1, keepdims=True)
+        sc = (rc @ xc) / (np.sqrt((rc * rc).sum(1) * (xc * xc).sum()) + 1e-12)
+        mean = self.img[y0:y1, x0:x1].reshape(-1, 3)[m].mean(axis=0)
+        fits = [k for k, r in enumerate(rows) if self._colour_mean_fits(self.pats[self.rows[r][0]], mean)]
+        if not fits:
+            return None
+        best = max(fits, key=lambda k: sc[k])
+        second = max((sc[k] for k in range(len(sc)) if not self.same[rows[best], rows[k]]), default=-1.0)
+        p, g, _ = self.rows[rows[best]]
+        return Block(p, g, float(sc[best]), float(sc[best] - second), int(m.sum()), small=True)
 
     # -- one surface
 
@@ -291,9 +376,12 @@ class Reader:
         sc = cov / np.sqrt(np.maximum(vx * vl, 1e-18))
         # colour of each window decides grass or stone
         mean = (C * M[:, None, :]).sum(2) / cnt[:, None]
+        fits = {}
         for r, row in enumerate(rows):
-            fit = np.array([self._colour_mean_fits(self.pats[self.rows[row][0]], c) for c in mean])
-            sc[~fit, r] = -1.0
+            pat = self.pats[self.rows[row][0]]
+            if id(pat) not in fits:
+                fits[id(pat)] = _colour_mean_fits_all(pat, mean)
+            sc[~fits[id(pat)], r] = -1.0
         flat = int(np.argmax(sc))
         w_, r_ = divmod(flat, sc.shape[1])
         score = float(sc[w_, r_])
@@ -360,7 +448,16 @@ class Reader:
                           method="trf", loss="soft_l1", f_scale=0.02).x
         surf.H = make(p)
 
-    def grow(self, surf: Surface, accept: float = 0.6, margin: float = 0.08, max_blocks: int = 600):
+    def grow_small(self, surf: Surface):
+        """After the grid is settled: also the far tops too small to read texel by texel."""
+        self.small_ok = True
+        try:
+            self.grow(surf, refine=False)
+        finally:
+            self.small_ok = False
+
+    def grow(self, surf: Surface, accept: float = 0.6, margin: float = 0.08, max_blocks: int = 600,
+             refine: bool = True):
         """From the blocks read, steps to the touching blocks in every direction."""
         steps = ((1, 0), (-1, 0), (0, 1), (0, -1))
         todo = [(i + a, j + b) for (i, j) in surf.blocks for a, b in steps]
@@ -372,12 +469,13 @@ class Reader:
                 continue
             tried.add(key)
             bl = self.classify(surf.H, *key, turn=surf.turn)
-            if bl is None or bl.score < accept or bl.margin < margin:
+            # a clear lead over every other texture counts even when blur lowers the score
+            if bl is None or not ((bl.score >= accept and bl.margin >= margin) or (bl.score >= 0.35 and bl.margin >= 0.25)):
                 continue
             surf.blocks[key] = bl
             added += 1
             todo += [(key[0] + a, key[1] + b) for a, b in steps]
-            if added in (1, 3, 6) or added % 10 == 0:
+            if refine and (added in (1, 3, 6) or added % 10 == 0):
                 # keep the grid on the texel borders as the surface grows, fitted to the
                 # blocks around the newest one
                 near = sorted(surf.blocks, key=lambda q: abs(q[0] - key[0]) + abs(q[1] - key[1]))[:9]
@@ -418,6 +516,7 @@ class Reader:
                     self.grow(surf)
                     if len(surf.blocks) < min_blocks:
                         continue
+                    self.grow_small(surf)
                     self.mark(surf)
                     out.append(surf)
                     progress(f"Read {sum(len(s.blocks) for s in out)} block tops texel by texel")
@@ -534,7 +633,10 @@ def _lattice(c, u, v, centres, areas, tree, w, h, rounds: int = 6):
         if len(near) < 6:
             return None
         P = centres[near]
-        Hi = np.linalg.inv(H)
+        try:
+            Hi = np.linalg.inv(H)
+        except np.linalg.LinAlgError:
+            return None
         q = Hi @ np.vstack([P.T, np.ones(len(P))])
         ij = (q[:2] / q[2]).T
         r = np.round(ij)
@@ -557,8 +659,134 @@ def _lattice(c, u, v, centres, areas, tree, w, h, rounds: int = 6):
     return H @ T, n_in
 
 
+
+# ------------------------------------------------- grid from texel borders
+
+# Video (a Discord screenshare) blurs and shifts colours, so spots of exactly one
+# colour fall apart there. The borders between texels survive: near blocks show two
+# families of straight, evenly spaced lines. Their directions and spacing give the
+# texel grid at that spot.
+
+def _angle_peaks(hist, k, min_sep):
+    h = hist.copy(); out = []
+    n = len(h)
+    for _ in range(k):
+        i = int(np.argmax(h))
+        if h[i] <= 0: break
+        out.append(i)
+        for d in range(-min_sep, min_sep + 1):
+            h[(i + d) % n] = 0
+    return out
+
+def grid_from_edges(mag, ang, cx, cy, R, min_d=4.0, max_d=60.0):
+    """Local texel grid at (cx, cy) from the two families of straight texel borders:
+    returns (corner, u, v) or None."""
+    h, w = mag.shape
+    y0, y1, x0, x1 = max(0, cy - R), min(h, cy + R), max(0, cx - R), min(w, cx + R)
+    M = mag[y0:y1, x0:x1]; A = ang[y0:y1, x0:x1]
+    if M.size < R * R: return None
+    thr = np.percentile(M, 60)
+    sel = M > thr
+    wts = M[sel]; th = A[sel]
+    hist = np.bincount((th / np.pi * 180).astype(int) % 180, weights=wts, minlength=180)
+    hist = ndimage.gaussian_filter1d(hist, 2, mode='wrap')
+    pk = _angle_peaks(hist, 2, 20)
+    if len(pk) < 2: return None
+    if min(hist[pk]) < 0.35 * max(hist[pk]): return None
+    ys, xs = np.nonzero(sel); xs = xs + x0 + 0.5; ys = ys + y0 + 0.5
+    lines = []
+    for p in pk:
+        phi = np.deg2rad(p + 0.5)
+        d = np.abs(((th - phi) + np.pi / 2) % np.pi - np.pi / 2)
+        m = d < np.deg2rad(10)
+        if m.sum() < 30: return None
+        # refine angle by weighted mean
+        phi = phi + np.average(((th[m] - phi) + np.pi / 2) % np.pi - np.pi / 2, weights=wts[m])
+        n = np.array([np.cos(phi), np.sin(phi)])
+        t = xs[m] * n[0] + ys[m] * n[1]
+        tc = cx * n[0] + cy * n[1]
+        bins = np.arange(tc - R * 1.5, tc + R * 1.5, 0.5)
+        prof, _ = np.histogram(t, bins=bins, weights=wts[m])
+        prof = prof - prof.mean()
+        ac = np.correlate(prof, prof, 'full')[len(prof) - 1:]
+        lo, hi = int(min_d * 2), min(int(max_d * 2), len(ac) - 2)
+        if hi <= lo + 2: return None
+        seg = ac[lo:hi]
+        # first strong local max
+        cand = [i for i in range(1, len(seg) - 1) if seg[i] >= seg[i - 1] and seg[i] >= seg[i + 1] and seg[i] > 0.3 * ac[0]]
+        if not cand: return None
+        i = cand[0]
+        a_, b_, c_ = seg[i - 1], seg[i], seg[i + 1]
+        off = 0.5 * (a_ - c_) / (a_ - 2 * b_ + c_ + 1e-12)
+        dd = (lo + i + off) / 2.0
+        ph = np.angle(np.sum(wts[m] * np.exp(2j * np.pi * t / dd))) / (2 * np.pi) * dd
+        lines.append((n, dd, ph))
+    (n1, d1, p1), (n2, d2, p2) = lines
+    e1 = np.array([-n1[1], n1[0]]); e2 = np.array([-n2[1], n2[0]])
+    s12 = abs(e1 @ n2); s21 = abs(e2 @ n1)
+    if s12 < 0.2 or s21 < 0.2: return None
+    u = e1 * d2 / s12; v = e2 * d1 / s21
+    # corner: lines n1.p = p1 + k1 d1, n2.p = p2 + k2 d2 near (cx, cy)
+    c = np.array([cx, cy], float)
+    k1 = np.round((c @ n1 - p1) / d1); k2 = np.round((c @ n2 - p2) / d2)
+    A_ = np.array([n1, n2]); b = np.array([p1 + k1 * d1, p2 + k2 * d2])
+    corner = np.linalg.solve(A_, b)
+    if np.cross(np.append(u, 0), np.append(v, 0))[2] < 0: v = -v
+    # The spacing found can be a fraction of the texel (a texel's own shading or a
+    # second family of lines): texel borders lie on the lines and texel middles
+    # between them, which holds only at the right spacing.
+    u = u * _best_multiple(mag, corner, u, v)
+    v = v * _best_multiple(mag, corner, v, u)
+    return corner, u, v
+
+def _best_multiple(mag, corner, a, b, reach: int = 3):
+    """How many found steps `a` make one texel side: the multiple whose lines (along b)
+    are much stronger edges than the lines halfway between them."""
+    h, w = mag.shape
+    best, ratio = 1, 0.0
+    tb = np.linspace(-reach, reach, 25)
+    for m in (1, 2, 3, 4):
+        on, off = [], []
+        for k in range(-reach, reach + 1):
+            for frac, bucket in ((0.0, on), (0.5, off)):
+                p = corner[None, :] + (k + frac) * m * a[None, :] + tb[:, None] * b[None, :]
+                x, y = p[:, 0].astype(int), p[:, 1].astype(int)
+                ok = (x >= 0) & (y >= 0) & (x < w) & (y < h)
+                bucket.extend(mag[y[ok], x[ok]])
+        if len(on) < 20 or len(off) < 20:
+            continue
+        r = float(np.mean(on)) / (float(np.mean(off)) + 1e-9)
+        if r > ratio * 1.15:
+            best, ratio = m, r
+    return best
+
+
+def _edges(img):
+    a = np.asarray(img, np.float32)[..., :3]
+    if a.max() > 1.5: a = a / 255
+    l = ndimage.gaussian_filter(a @ np.array([0.299, 0.587, 0.114], np.float32), 0.7)
+    gx = ndimage.sobel(l, 1); gy = ndimage.sobel(l, 0)
+    return gx, gy, np.hypot(gx, gy), np.arctan2(gy, gx) % np.pi
+
+
+def edge_grids(img, sizes=(64, 40)):
+    """(corner, u, v) of the texel grid at spots all over the picture, from texel borders."""
+    from scipy import ndimage  # noqa: F401  (used by the helpers)
+
+    gx, gy, mag, ang = _edges(img)
+    h, w = mag.shape
+    out = []
+    for R in sizes:
+        for cy in range(R, h - R, R):
+            for cx in range(R, w - R, R):
+                g = grid_from_edges(mag, ang, cx, cy, R)
+                if g is not None:
+                    out.append((cx, cy, g))
+    return out
+
+
 def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfaces: int = 60, tol: int = 1,
-                        min_blocks: int = 1, progress=lambda m: None) -> list:
+                        min_blocks: int = 1, progress=lambda m: None, hidden=None) -> list:
     """Finds grass and stone tops from the colours alone: no camera, no FOV.
 
     A one-texel spot gives the texel grid there; the texels around it are read
@@ -570,39 +798,60 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
     img = np.asarray(img)
     img8 = (np.clip(img, 0, 1) * 255).round().astype(np.uint8) if img.dtype != np.uint8 else img
     rd = Reader(img8, pats)
+    if hidden is not None:   # HUD: not the world
+        rd.covered |= hidden
     blobs = texel_blobs(img8, tol=tol)
-    if not blobs:
-        return []
     from scipy.spatial import cKDTree
 
-    centres = np.array([b[0] for b in blobs])
+    centres = np.array([b[0] for b in blobs]) if blobs else np.zeros((0, 2))
     areas = np.array([b[3] for b in blobs], dtype=np.float64)
-    tree = cKDTree(centres)
+    tree = cKDTree(centres) if blobs else None
     out = []
-    tries = 0
-    for centre, u, v, area in blobs:
-        if tries >= max_seeds or len(out) >= max_surfaces:
+
+    _, _, mag, _ = _edges(rd.img)
+
+    def seeds():
+        """Grid guesses: one-colour spots first (sharp screenshots), then texel
+        borders (screenshares and other video). (H0, reach, min_score, min_margin)."""
+        tries = 0
+        for centre, u, v, area in blobs:
+            if tries >= max_seeds:
+                break
+            x, y = int(centre[0]), int(centre[1])
+            if not (0 <= x < rd.w and 0 <= y < rd.h) or rd.covered[y, x]:
+                continue
+            tries += 1
+            # The spot may be several touching texels of the same colour: try it as 1 or 2
+            # texels along each side, and keep the grid that the spots around it agree with.
+            best = None
+            for na in (1, 2):
+                for nb in (1, 2):
+                    uu, vv = u / na, v / nb
+                    if min(np.hypot(*uu), np.hypot(*vv)) < rd.min_px:
+                        continue
+                    c0 = centre - (na - 1) / 2 * uu - (nb - 1) / 2 * vv
+                    got = _lattice(c0, uu, vv, centres, areas, tree, rd.w, rd.h)
+                    if got is not None and (best is None or got[1] > best[1]):
+                        best = got
+            if best is not None and best[1] >= 12:
+                # spots of one colour can be part of a texel (stone shades inside a texel)
+                H0 = best[0]
+                X, Y, _ = _apply(H0, np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+                c = np.array([X[0], Y[0]])
+                u, v = np.array([X[1], Y[1]]) - c, np.array([X[2], Y[2]]) - c
+                mu, mv = _best_multiple(mag, c, u, v), _best_multiple(mag, c, v, u)
+                yield H0 @ np.diag([mu, mv, 1.0]), 15, 0.6, 0.15
+        if sum(len(s.blocks) for s in out) >= 12:
+            return
+        progress("Looking for texel borders (blurry or video screenshot)")
+        for cx, cy, (c, u, v) in edge_grids(rd.img):
+            if not rd.covered[cy, cx]:
+                yield np.array([[u[0], v[0], c[0]], [u[1], v[1], c[1]], [0, 0, 1.0]]), 8, 0.45, 0.08
+
+    for H0, reach, min_score, min_margin in seeds():
+        if len(out) >= max_surfaces:
             break
-        x, y = int(centre[0]), int(centre[1])
-        if not (0 <= x < rd.w and 0 <= y < rd.h) or rd.covered[y, x]:
-            continue
-        tries += 1
-        # The spot may be several touching texels of the same colour: try it as 1 or 2
-        # texels along each side, and keep the grid that the spots around it agree with.
-        best = None
-        for na in (1, 2):
-            for nb in (1, 2):
-                uu, vv = u / na, v / nb
-                if min(np.hypot(*uu), np.hypot(*vv)) < rd.min_px:
-                    continue
-                c0 = centre - (na - 1) / 2 * uu - (nb - 1) / 2 * vv
-                got = _lattice(c0, uu, vv, centres, areas, tree, rd.w, rd.h)
-                if got is not None and (best is None or got[1] > best[1]):
-                    best = got
-        if best is None or best[1] < 12:
-            continue
-        H0 = best[0]
-        found = rd._window_search(H0, 15, list(range(len(rd.rows))), 0.6, 0.15)
+        found = rd._window_search(H0, reach, list(range(len(rd.rows))), min_score, min_margin)
         if found is None:
             continue
         bl, ds, dt, turn = found
@@ -617,6 +866,7 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
         if len(surf.blocks) < min_blocks:
             continue
         rd.refine(surf)
+        rd.grow_small(surf)
         rd.mark(surf)
         out.append(surf)
         progress(f"Found {sum(len(s.blocks) for s in out)} block tops from their colours alone")
@@ -624,14 +874,15 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
     return out
 
 
-def camera_from_surface(surf: Surface, width: int, height: int, fov: float | None = None):
+def camera_from_surface(surf: Surface, width: int, height: int, fov: float | None = None, walls: bool = False):
     """The camera that sees a flat surface of blocks the way its texel grid shows
     it: angles, FOV and the eye's place above the surface (surface tops at y = 0,
     block (0, 0) of the surface at x 0..1, z 0..1; s along +x, t along +z).
 
     Square texels on a flat surface only look like this through one lens, so the
     FOV comes out of the grid itself. Returns None looking (almost) straight down,
-    where every FOV looks the same."""
+    where every FOV looks the same. With `walls`: [("top" or "wallN", camera)] for
+    the surface being a top or a wall, see _wall_cameras."""
     import math
 
     from .geometry import Camera
@@ -671,6 +922,8 @@ def camera_from_surface(surf: Surface, width: int, height: int, fov: float | Non
     R = np.stack([rx, ry, rz], 1)  # camera coords of the world axes (columns)
     t = a3 / mu                    # camera coords of the surface origin
     eye = -R.T @ t                 # world position of the eye (origin at the surface corner)
+    if walls:
+        return _wall_cameras(R, eye, width, height, fov)
     if eye[1] <= 0:
         return None
     # camera frame here is (right, up, forward); its forward axis in world coordinates
@@ -679,6 +932,43 @@ def camera_from_surface(surf: Surface, width: int, height: int, fov: float | Non
     yaw = math.degrees(math.atan2(-fw[0], fw[2]))
     return Camera(float(eye[0]), float(eye[1]), float(eye[2]), yaw=yaw, pitch=pitch,
                   width=width, height=height, fov=float(fov))
+
+
+def _wall_cameras(R, eye, width, height, fov, max_roll: float = 0.2):
+    """Cameras for the surface being a block top or a wall. A stone wall shows the
+    same texels as a stone top, so the grid alone can't tell. Minecraft's camera never
+    rolls: only the readings that keep the horizon level are kept, most level first."""
+    import math
+
+    from .geometry import Camera
+
+    I = np.eye(3)
+    rots = {"top": I}
+    for name, axis in (("wall", 0), ("wall", 2)):
+        for sgn in (1, -1):
+            c, s_ = 0.0, float(sgn)
+            if axis == 0:   # about x: y -> +-z
+                Q = np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]])
+            else:           # about z: y -> -+x
+                Q = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+            rots[f"{name}{len(rots)}"] = Q
+    out = []
+    for name, Q in rots.items():
+        R2 = R @ Q.T
+        right = R2.T @ np.array([1.0, 0, 0])
+        fw = R2.T @ np.array([0, 0, 1.0])
+        roll = abs(right[1])
+        if roll > max_roll:
+            continue
+        e = Q @ eye
+        if name == "top" and e[1] <= 0:
+            continue
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, -fw[1]))))
+        yaw = math.degrees(math.atan2(-fw[0], fw[2]))
+        out.append((roll, name, Camera(float(e[0]), float(e[1]), float(e[2]), yaw=yaw, pitch=pitch,
+                                       width=width, height=height, fov=float(fov))))
+    out.sort(key=lambda t: t[0])
+    return [(name, cam) for _, name, cam in out]
 
 
 def fov_from_blocks(surfaces: list, width: int, height: int, start_fov: float):
@@ -713,7 +1003,7 @@ def fov_from_blocks(surfaces: list, width: int, height: int, start_fov: float):
     S_, T_ = S_.ravel(), T_.ravel()
     blocks = []   # (seen pixels (9, 2), its own place in camera coords to start from)
     for surf in surfaces:
-        for (i, j) in surf.blocks:
+        for (i, j) in [k for k, b in surf.blocks.items() if not b.small]:
             Hb = _shift(surf.H, 16 * i, 16 * j)
             x, y, _ = _apply(Hb, S_, T_)
             pts = np.stack([x, y], 1)
@@ -772,11 +1062,14 @@ def turned(cam, k: int):
     return replace(cam, x=x, z=z, yaw=cam.yaw + 90 * k)
 
 
-def read_tops(img, cam, assets, tops, pats=None, progress=lambda m: None):
+def read_tops(img, cam, assets, tops, pats=None, progress=lambda m: None, hidden=None):
     """{block position: (spec, variant indices it can be, picture corners TL TR BR BL)}
     for every grass or stone top read texel by texel, and the surfaces."""
     pats = pats or patterns(assets)
-    surfaces = Reader(img, pats).read(cam, tops, progress=progress)
+    rd = Reader(img, pats)
+    if hidden is not None:   # HUD: not the world
+        rd.covered |= hidden
+    surfaces = rd.read(cam, tops, progress=progress)
     out = {}
     for s in surfaces:
         for (i, j), bl in s.blocks.items():
@@ -796,6 +1089,15 @@ def adjust_to_texels(cam, found: dict):
 
     if len(found) < 4:
         return cam
+    # Only tops big enough to be read texel by texel (texels of 1.5 px and up): the
+    # small far ones are told apart by their look, but their borders are less exact.
+    def side(q):
+        q = np.asarray(q, dtype=float)
+        return float(np.linalg.norm(q - np.roll(q, 1, axis=0), axis=1).min())
+
+    big = {p: v for p, v in found.items() if side(v[2]) >= 24}
+    if len(big) >= 4:
+        found = big
     W = np.concatenate([face_corners_world(p, "up") for p in found])
     Q = np.concatenate([v[2] for v in found.values()])
 

@@ -101,6 +101,10 @@ class Assets:
         if ":" not in name:
             name = "minecraft:" + name
         path = _norm(name, "models") + ".json"
+        if path not in self._names and "/" not in name.partition(":")[2]:
+            # before 1.13 blockstates name block models without the "block/" folder
+            ns, _, p = name.partition(":")
+            path = _norm(f"{ns}:block/{p}", "models") + ".json"
         m = self._json(path)
         textures: dict = {}
         elements = m.get("elements")

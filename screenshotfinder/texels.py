@@ -131,6 +131,7 @@ class Surface:
     bz: int
     H: np.ndarray
     blocks: dict = field(default_factory=dict)
+    turn: int = 0       # the blocks' textures show turned this many quarter turns on (s, t)
 
     def corners(self, i: int, j: int) -> np.ndarray:
         """Picture corners of block (i, j): TL, TR, BR, BL in canonical orientation."""
@@ -156,8 +157,12 @@ class Reader:
         self.min_px = min_px
         self.h, self.w = self.lum.shape
         self.covered = np.zeros((self.h, self.w), dtype=bool)
-        self.rows = [(p, g) for p, pat in enumerate(pats) for g in range(len(pat.groups))]
-        self.table = np.array([pats[p].texel[g].ravel() for p, g in self.rows], dtype=np.float64)
+        # every rotation of every block, also turned on the screen grid (k quarter turns):
+        # without a camera the grid's s and t can point any way along the block's sides
+        self.rows = [(p, g, k) for k in range(4) for p, pat in enumerate(pats) for g in range(len(pat.groups))]
+        self.table = np.array([np.rot90(pats[p].texel[g], k).ravel() for p, g, k in self.rows], dtype=np.float64)
+        d = np.abs(self.table[:, None, :] - self.table[None, :, :]).max(axis=2)
+        self.same = d < 1e-4     # rows that show the very same picture
 
     # -- reading texels
 
@@ -202,31 +207,36 @@ class Reader:
             return sat > 0.15 and c[1] >= c[2]     # grass: coloured, more green than blue
         return sat < 0.2                           # stone: grey
 
-    def match(self, lum, ok):
-        """Correlation of the texels read with each remembered rotation, using
-        only the readable texels."""
+    def match(self, lum, ok, turn: int = 0):
+        """Correlation of the texels read with each remembered rotation (seen with the
+        grid turned `turn` quarter turns), using only the readable texels."""
         m = ok.ravel().astype(np.float64)
         n = max(m.sum(), 1.0)
         x = lum.ravel().astype(np.float64)
         xm = (x * m).sum() / n
-        rm = (self.table * m).sum(axis=1) / n
+        table = self.table[self._turn(turn)]
+        rm = (table * m).sum(axis=1) / n
         xc = (x - xm) * m
-        rc = (self.table - rm[:, None]) * m
+        rc = (table - rm[:, None]) * m
         num = rc @ xc
         den = np.sqrt((rc * rc).sum(axis=1) * (xc * xc).sum()) + 1e-12
         return num / den
 
-    def classify(self, H, i: int, j: int, min_texels: int = 96):
+    def _turn(self, turn: int):
+        return [r for r, (_, _, k) in enumerate(self.rows) if k == turn]
+
+    def classify(self, H, i: int, j: int, min_texels: int = 96, turn: int = 0):
         lum, rgb, ok = self.read_block(H, i, j)
         if ok.sum() < min_texels:
             return None
-        sc = self.match(lum, ok)
-        fits = [k for k, (p, _) in enumerate(self.rows) if self._colour_fits(self.pats[p], rgb, ok)]
+        rows = self._turn(turn)
+        sc = self.match(lum, ok, turn)
+        fits = [k for k, r in enumerate(rows) if self._colour_fits(self.pats[self.rows[r][0]], rgb, ok)]
         if not fits:
             return None
         best = max(fits, key=lambda k: sc[k])
-        second = max((sc[k] for k in range(len(sc)) if k != best), default=-1.0)
-        p, g = self.rows[best]
+        second = max((sc[k] for k in range(len(sc)) if not self.same[rows[best], rows[k]]), default=-1.0)
+        p, g, _ = self.rows[rows[best]]
         return Block(p, g, float(sc[best]), float(sc[best] - second), int(ok.sum()))
 
     # -- one surface
@@ -244,8 +254,18 @@ class Reader:
         x, z = cam.x + k * ray[0], cam.z + k * ray[2]
         bx, bz = int(np.floor(x)), int(np.floor(z))
         H0 = plane_homography(cam, top, bx, bz)
-        # Read the texels around the spot once; every block border within `reach`
-        # texels of the guess is a 16 x 16 window of that read.
+        found = self._window_search(H0, reach, self._turn(0), min_score, min_margin)
+        if found is None:
+            return None
+        bl, ds, dt, _ = found
+        surf = Surface(top, bx, bz, _shift(H0, ds, dt))
+        surf.blocks[(0, 0)] = bl
+        return surf
+
+    def _window_search(self, H0, reach: int, rows: list, min_score: float, min_margin: float):
+        """Reads the texels around H0's texel (0, 0) once; every way a block's 16 x 16
+        texels can sit within `reach` texels of there is a window of that read. Finds
+        the window and remembered rotation that fit best: (block, ds, dt, turn)."""
         from numpy.lib.stride_tricks import sliding_window_view
 
         n = 16 + 2 * reach
@@ -262,31 +282,31 @@ class Reader:
         # masked correlation of every window with every remembered rotation
         xm = (L * M).sum(1, keepdims=True) / cnt[:, None]
         Xc = (L - xm) * M
-        sl = M @ self.table.T
-        sll = M @ (self.table ** 2).T
-        cov = Xc @ self.table.T
+        table = self.table[rows]
+        sl = M @ table.T
+        sll = M @ (table ** 2).T
+        cov = Xc @ table.T
         vx = (Xc * Xc).sum(1, keepdims=True)
         vl = sll - sl * sl / cnt[:, None]
         sc = cov / np.sqrt(np.maximum(vx * vl, 1e-18))
         # colour of each window decides grass or stone
         mean = (C * M[:, None, :]).sum(2) / cnt[:, None]
-        for r, (p, _) in enumerate(self.rows):
-            fit = np.array([self._colour_mean_fits(self.pats[p], c) for c in mean])
+        for r, row in enumerate(rows):
+            fit = np.array([self._colour_mean_fits(self.pats[self.rows[row][0]], c) for c in mean])
             sc[~fit, r] = -1.0
         flat = int(np.argmax(sc))
         w_, r_ = divmod(flat, sc.shape[1])
         score = float(sc[w_, r_])
-        rest = np.delete(sc[w_], r_)
+        # runner-up: another texture (a turned copy of the same picture doesn't count)
+        differ = ~self.same[rows[r_]][rows]
+        rest = sc[w_][differ]
         margin = score - float(rest.max()) if rest.size else 1.0
         others = np.delete(sc.max(axis=1), w_)
         if score < min_score or margin < min_margin or (others.size and score - others.max() < min_margin / 2):
             return None
         ds, dt = shifts[w_]
-        p, g = self.rows[r_]
-        bl = Block(p, g, score, margin, int(cnt[w_]))
-        surf = Surface(top, bx, bz, _shift(H0, ds, dt))
-        surf.blocks[(0, 0)] = bl
-        return surf
+        p, g, k = self.rows[rows[r_]]
+        return Block(p, g, score, margin, int(cnt[w_])), int(ds), int(dt), k
 
     def refine(self, surf: Surface, keys=None):
         """Pulls the grid onto the texel borders of the blocks read so far."""
@@ -300,7 +320,7 @@ class Reader:
         ss, tt, ref, blk = [], [], [], []
         for b, (i, j) in enumerate(keys):
             bl = surf.blocks[(i, j)]
-            tex = self.pats[bl.pattern].texel[bl.group]
+            tex = np.rot90(self.pats[bl.pattern].texel[bl.group], surf.turn)
             S, T = np.meshgrid(g + 16 * i, g + 16 * j)
             ss.append(S.ravel()); tt.append(T.ravel())
             ref.append(np.repeat(np.repeat(tex, sub, 0), sub, 1).ravel())
@@ -351,7 +371,7 @@ class Reader:
             if key in tried:
                 continue
             tried.add(key)
-            bl = self.classify(surf.H, *key)
+            bl = self.classify(surf.H, *key, turn=surf.turn)
             if bl is None or bl.score < accept or bl.margin < margin:
                 continue
             surf.blocks[key] = bl
@@ -402,6 +422,354 @@ class Reader:
                     out.append(surf)
                     progress(f"Read {sum(len(s.blocks) for s in out)} block tops texel by texel")
         return out
+
+
+# ---------------------------------------------------------------- no camera at all
+
+def texel_blobs(img8: np.ndarray, min_area: int = 9, max_area: int = 6000, tol: int = 1):
+    """Spots of one colour: each pixel joined to the touching pixels of (almost) the
+    same colour. A spot shaped like a four-sided cell is one texel; its sides give
+    the texel grid there. Returns [(centre, u, v, area)], biggest spots first."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    a = np.asarray(img8)[..., :3].astype(np.int16)
+    h, w = a.shape[:2]
+    idx = np.arange(h * w).reshape(h, w)
+    right = (np.abs(a[:, 1:] - a[:, :-1]).max(axis=2) <= tol)
+    down = (np.abs(a[1:] - a[:-1]).max(axis=2) <= tol)
+    rows = np.concatenate([idx[:, :-1][right], idx[:-1][down]])
+    cols = np.concatenate([idx[:, 1:][right], idx[1:][down]])
+    g = coo_matrix((np.ones(rows.size, np.int8), (rows, cols)), shape=(h * w, h * w))
+    n, lab = connected_components(g, directed=False)
+    area = np.bincount(lab, minlength=n)
+    keep = np.nonzero((area >= min_area) & (area <= max_area))[0]
+    if not keep.size:
+        return []
+    ys, xs = np.divmod(np.arange(h * w), w)
+    sel = np.isin(lab, keep)
+    order = np.argsort(lab[sel], kind="stable")
+    L, X, Y = lab[sel][order], xs[sel][order] + 0.5, ys[sel][order] + 0.5
+    starts = np.searchsorted(L, keep)
+    ends = np.searchsorted(L, keep, side="right")
+    out = []
+    for k, s0, s1 in zip(keep, starts, ends):
+        q = _cell(np.stack([X[s0:s1], Y[s0:s1]], 1), area[k])
+        if q is not None:
+            out.append((*q, int(area[k])))
+    out.sort(key=lambda t: -t[3])
+    return out
+
+
+def _cell(pts: np.ndarray, area: int):
+    """(centre, u, v) of a spot that fills a parallelogram, else None."""
+    from scipy.spatial import ConvexHull, QhullError
+
+    # corners of the pixels, so a texel's spot reaches its real borders
+    c = np.concatenate([pts + d for d in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))])
+    try:
+        hull = c[ConvexHull(c).vertices]
+    except (QhullError, ValueError):
+        return None
+    e = np.roll(hull, -1, axis=0) - hull
+    ln = np.hypot(e[:, 0], e[:, 1])
+    ang = np.degrees(np.arctan2(e[:, 1], e[:, 0])) % 180
+    # the two side directions: the longest total hull length, then the next one away from it
+    hist = np.zeros(180)
+    np.add.at(hist, ang.astype(int) % 180, ln)
+    sm = hist + np.roll(hist, 1) + np.roll(hist, -1) + np.roll(hist, 2) + np.roll(hist, -2)
+    a1 = int(np.argmax(sm))
+    d = np.abs((np.arange(180) - a1 + 90) % 180 - 90)
+    sm2 = np.where(d >= 30, sm, 0)
+    a2 = int(np.argmax(sm2))
+    if sm2[a2] <= 0 or (sm[a1] + sm2[a2]) < 0.7 * ln.sum():
+        return None
+
+    def mean_dir(a0):
+        m = np.abs((ang - a0 + 90) % 180 - 90) <= 3
+        if not m.any():
+            return np.array([np.cos(np.radians(a0)), np.sin(np.radians(a0))])
+        v = e[m] * np.where((e[m] @ [np.cos(np.radians(a0)), np.sin(np.radians(a0))]) < 0, -1, 1)[:, None]
+        v = v.sum(axis=0)
+        return v / np.linalg.norm(v)
+
+    d1, d2 = mean_dir(a1), mean_dir(a2)
+    n1 = np.array([-d1[1], d1[0]])
+    n2 = np.array([-d2[1], d2[0]])
+    # side vectors: U along d1 spans the extent measured across d2, and the other way
+    U = d1 * np.ptp(c @ n2) / abs(d1 @ n2)
+    V = d2 * np.ptp(c @ n1) / abs(d2 @ n1)
+    par = abs(U[0] * V[1] - U[1] * V[0])
+    if par < 4 or not (0.8 <= area / par <= 1.2):
+        return None
+    if U[0] * V[1] - U[1] * V[0] < 0:   # right-handed on screen (tops seen from above)
+        V = -V
+    centre = c.mean(axis=0)
+    hc = hull.mean(axis=0)
+    return (hc if np.isfinite(hc).all() else centre), U, V
+
+
+def _homography_fit(src, dst):
+    from .classify import homography
+
+    return homography(src, dst)
+
+
+def _lattice(c, u, v, centres, areas, tree, w, h, rounds: int = 6):
+    """Fits the texel grid to the one-texel spots around c: each spot's centre is a
+    texel centre, so the spots near c (one texel big, like the start) must sit on
+    the grid c + i u + j v. Grows outwards and lets the grid bend with perspective.
+    Returns (H mapping texel coordinates (s, t) to pixels, spots agreeing) or None."""
+    cell = abs(u[0] * v[1] - u[1] * v[0])
+    if cell < 2:
+        return None
+    single = (areas >= 0.6 * cell) & (areas <= 1.6 * cell)
+    H = np.array([[u[0], v[0], c[0]], [u[1], v[1], c[1]], [0, 0, 1.0]])   # (i, j) of texel centres
+    reach = 4.0
+    n_in = 0
+    for _ in range(rounds):
+        step = max(np.hypot(*H[:2, 0]), np.hypot(*H[:2, 1]))
+        near = tree.query_ball_point(c, reach * step)
+        near = [k for k in near if single[k]]
+        if len(near) < 6:
+            return None
+        P = centres[near]
+        Hi = np.linalg.inv(H)
+        q = Hi @ np.vstack([P.T, np.ones(len(P))])
+        ij = (q[:2] / q[2]).T
+        r = np.round(ij)
+        ok = np.linalg.norm(ij - r, axis=1) < 0.2
+        if ok.sum() < 6:
+            return None
+        n_in = int(ok.sum())
+        src, dst = r[ok], P[ok]
+        if n_in >= 12 and np.ptp(src[:, 0]) >= 3 and np.ptp(src[:, 1]) >= 3:
+            H = _homography_fit(src, dst)
+        else:
+            A = np.hstack([src, np.ones((len(src), 1))])
+            sol, *_ = np.linalg.lstsq(A, dst, rcond=None)
+            H = np.array([[sol[0, 0], sol[1, 0], sol[2, 0]], [sol[0, 1], sol[1, 1], sol[2, 1]], [0, 0, 1.0]])
+        reach *= 1.6
+    if n_in < 6:
+        return None
+    # texel coordinates: s = i + 0.5 at the centre of texel i
+    T = np.array([[1, 0, -0.5], [0, 1, -0.5], [0, 0, 1.0]])
+    return H @ T, n_in
+
+
+def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfaces: int = 60, tol: int = 1,
+                        min_blocks: int = 1, progress=lambda m: None) -> list:
+    """Finds grass and stone tops from the colours alone: no camera, no FOV.
+
+    A one-texel spot gives the texel grid there; the texels around it are read
+    and looked up in the remembered rotations (every turn, every starting
+    texel). A fit gives a whole block with its borders; from there the touching
+    blocks are read in every direction, and the grid's perspective is fitted to
+    their texel borders as it grows."""
+    pats = pats or patterns(assets)
+    img = np.asarray(img)
+    img8 = (np.clip(img, 0, 1) * 255).round().astype(np.uint8) if img.dtype != np.uint8 else img
+    rd = Reader(img8, pats)
+    blobs = texel_blobs(img8, tol=tol)
+    if not blobs:
+        return []
+    from scipy.spatial import cKDTree
+
+    centres = np.array([b[0] for b in blobs])
+    areas = np.array([b[3] for b in blobs], dtype=np.float64)
+    tree = cKDTree(centres)
+    out = []
+    tries = 0
+    for centre, u, v, area in blobs:
+        if tries >= max_seeds or len(out) >= max_surfaces:
+            break
+        x, y = int(centre[0]), int(centre[1])
+        if not (0 <= x < rd.w and 0 <= y < rd.h) or rd.covered[y, x]:
+            continue
+        tries += 1
+        # The spot may be several touching texels of the same colour: try it as 1 or 2
+        # texels along each side, and keep the grid that the spots around it agree with.
+        best = None
+        for na in (1, 2):
+            for nb in (1, 2):
+                uu, vv = u / na, v / nb
+                if min(np.hypot(*uu), np.hypot(*vv)) < rd.min_px:
+                    continue
+                c0 = centre - (na - 1) / 2 * uu - (nb - 1) / 2 * vv
+                got = _lattice(c0, uu, vv, centres, areas, tree, rd.w, rd.h)
+                if got is not None and (best is None or got[1] > best[1]):
+                    best = got
+        if best is None or best[1] < 12:
+            continue
+        H0 = best[0]
+        found = rd._window_search(H0, 15, list(range(len(rd.rows))), 0.6, 0.15)
+        if found is None:
+            continue
+        bl, ds, dt, turn = found
+        surf = Surface(0, 0, 0, _shift(H0, ds, dt), turn=turn)
+        surf.blocks[(0, 0)] = bl
+        rd.refine(surf)
+        again = rd.classify(surf.H, 0, 0, turn=turn)
+        if again is None or again.score < 0.75:
+            continue
+        surf.blocks[(0, 0)] = again
+        rd.grow(surf)
+        if len(surf.blocks) < min_blocks:
+            continue
+        rd.refine(surf)
+        rd.mark(surf)
+        out.append(surf)
+        progress(f"Found {sum(len(s.blocks) for s in out)} block tops from their colours alone")
+    out.sort(key=lambda s: -len(s.blocks))
+    return out
+
+
+def camera_from_surface(surf: Surface, width: int, height: int, fov: float | None = None):
+    """The camera that sees a flat surface of blocks the way its texel grid shows
+    it: angles, FOV and the eye's place above the surface (surface tops at y = 0,
+    block (0, 0) of the surface at x 0..1, z 0..1; s along +x, t along +z).
+
+    Square texels on a flat surface only look like this through one lens, so the
+    FOV comes out of the grid itself. Returns None looking (almost) straight down,
+    where every FOV looks the same."""
+    import math
+
+    from .geometry import Camera
+
+    Cm = np.array([[1, 0, -width / 2], [0, -1, height / 2], [0, 0, 1.0]])
+    B = Cm @ surf.H
+    b1, b2, b3 = B[:, 0], B[:, 1], B[:, 2]
+    if fov is None:
+        # r1 . r2 = 0 and |r1| = |r2| (the texel's two sides are square in the world)
+        eqs = []
+        den1 = b1[2] * b2[2]
+        if abs(den1) > 1e-12:
+            eqs.append(-(b1[0] * b2[0] + b1[1] * b2[1]) / den1)
+        den2 = b2[2] ** 2 - b1[2] ** 2
+        if abs(den2) > 1e-12:
+            eqs.append((b1[0] ** 2 + b1[1] ** 2 - b2[0] ** 2 - b2[1] ** 2) / den2)
+        f2 = [e for e in eqs if e > 0]
+        if not f2:
+            return None
+        # weight by how well each is measured (larger perspective terms)
+        f = float(np.sqrt(np.median(f2)))
+        fov = math.degrees(2 * math.atan(height / 2 / f))
+        if not (10 <= fov <= 170):
+            return None
+    f = (height / 2) / math.tan(math.radians(fov) / 2)
+    Kinv = np.diag([1 / f, 1 / f, 1.0])
+    a1, a2, a3 = Kinv @ b1, Kinv @ b2, Kinv @ b3
+    mu = 16 * 0.5 * (np.linalg.norm(a1) + np.linalg.norm(a2))
+    if (a3 / mu)[2] < 0:
+        mu = -mu
+    rx = a1 / mu * 16
+    rz = a2 / mu * 16
+    rx /= np.linalg.norm(rx)
+    rz -= rx * (rz @ rx)
+    rz /= np.linalg.norm(rz)
+    ry = -np.cross(rz, rx)         # world y = z x x; (right, up, forward) is a left-handed frame
+    R = np.stack([rx, ry, rz], 1)  # camera coords of the world axes (columns)
+    t = a3 / mu                    # camera coords of the surface origin
+    eye = -R.T @ t                 # world position of the eye (origin at the surface corner)
+    if eye[1] <= 0:
+        return None
+    # camera frame here is (right, up, forward); its forward axis in world coordinates
+    fw = R.T @ np.array([0, 0, 1.0])
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, -fw[1]))))
+    yaw = math.degrees(math.atan2(-fw[0], fw[2]))
+    return Camera(float(eye[0]), float(eye[1]), float(eye[2]), yaw=yaw, pitch=pitch,
+                  width=width, height=height, fov=float(fov))
+
+
+def fov_from_blocks(surfaces: list, width: int, height: int, start_fov: float):
+    """The FOV that makes every block found look like a flat, square, level block
+    top at once (all of them share the camera's angles; each sits wherever it is).
+    Each block on its own says little about the FOV; together they pin it down."""
+    import math
+
+    from scipy.optimize import least_squares
+    from scipy.spatial.transform import Rotation
+
+    ref = max(surfaces, key=lambda s_: len(s_.blocks))
+    cam = camera_from_surface(ref, width, height, start_fov)
+    if cam is None:
+        return None
+    f0 = (height / 2) / math.tan(math.radians(start_fov) / 2)
+    Cm = np.array([[1, 0, -width / 2], [0, -1, height / 2], [0, 0, 1.0]])
+
+    def rot_of(f):
+        # camera coords of the world axes from the reference surface (as in camera_from_surface)
+        B = Cm @ ref.H
+        Kinv = np.diag([1 / f, 1 / f, 1.0])
+        a1, a2 = Kinv @ B[:, 0], Kinv @ B[:, 1]
+        rx = a1 / np.linalg.norm(a1)
+        rz = a2 - rx * (a2 @ rx)
+        rz /= np.linalg.norm(rz)
+        return np.stack([rx, -np.cross(rz, rx), rz], 1)
+
+    R0 = rot_of(f0)
+    g = np.array([0.0, 8.0, 16.0])
+    S_, T_ = np.meshgrid(g, g)
+    S_, T_ = S_.ravel(), T_.ravel()
+    blocks = []   # (seen pixels (9, 2), its own place in camera coords to start from)
+    for surf in surfaces:
+        for (i, j) in surf.blocks:
+            Hb = _shift(surf.H, 16 * i, 16 * j)
+            x, y, _ = _apply(Hb, S_, T_)
+            pts = np.stack([x, y], 1)
+            if not np.isfinite(pts).all():
+                continue
+            # where the block's corner is, in camera coords: from its picture and size
+            B = Cm @ Hb
+            Kinv = np.diag([1 / f0, 1 / f0, 1.0])
+            a1, a3 = Kinv @ B[:, 0], Kinv @ B[:, 2]
+            mu = 16 * np.linalg.norm(a1)
+            t = a3 / mu
+            if t[2] < 0:
+                t = -t
+            blocks.append((pts, t, Kinv @ B[:, 0] / np.linalg.norm(Kinv @ B[:, 0]), Kinv @ B[:, 1]))
+    if len(blocks) < 3:
+        return None
+    # Which way round each block lies (the grid of a block found on its own can start at
+    # any of its four corners): the turn whose s side lines up with the reference's.
+    turns = []
+    for _, _, d1, d2 in blocks:
+        cand = [R0[:, 0], R0[:, 2], -R0[:, 0], -R0[:, 2]]
+        turns.append(int(np.argmax([d1 @ c for c in cand])))
+    nb = len(blocks)
+
+    def model(p):
+        f = f0 * math.exp(p[0])
+        R = Rotation.from_rotvec(p[1:4]).as_matrix() @ R0
+        out = []
+        for b, (pts, _, _, _) in enumerate(blocks):
+            t = p[4 + 3 * b: 7 + 3 * b]
+            s, tt = S_ / 16, T_ / 16
+            for _ in range(turns[b]):     # the block's s side is world -z, -x or +z instead of +x
+                s, tt = tt, 1 - s
+            P = (R @ np.stack([s, np.zeros_like(s), tt])).T + t
+            z = np.where(P[:, 2] < 1e-3, 1e-3, P[:, 2])
+            X = width / 2 + f * P[:, 0] / z
+            Y = height / 2 - f * P[:, 1] / z
+            out.append(np.stack([X - pts[:, 0], Y - pts[:, 1]], 1).ravel())
+        return np.concatenate(out)
+
+    p0 = np.concatenate([[0, 0, 0, 0]] + [b[1] for b in blocks])
+    res = least_squares(model, p0, loss="soft_l1", f_scale=2.0, max_nfev=400)
+    f = f0 * math.exp(res.x[0])
+    fov = math.degrees(2 * math.atan(height / 2 / f))
+    return fov if 10 <= fov <= 170 else None
+
+
+def turned(cam, k: int):
+    """The same view with the world turned k quarter turns about the vertical: the
+    camera can't tell which block side is north, so all four are tried."""
+    from dataclasses import replace
+
+    x, z = cam.x, cam.z
+    for _ in range(k % 4):
+        x, z = -z, x
+    return replace(cam, x=x, z=z, yaw=cam.yaw + 90 * k)
 
 
 def read_tops(img, cam, assets, tops, pats=None, progress=lambda m: None):

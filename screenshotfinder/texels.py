@@ -841,7 +841,7 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
                 u, v = np.array([X[1], Y[1]]) - c, np.array([X[2], Y[2]]) - c
                 mu, mv = _best_multiple(mag, c, u, v), _best_multiple(mag, c, v, u)
                 yield H0 @ np.diag([mu, mv, 1.0]), 15, 0.6, 0.15
-        if sum(len(s.blocks) for s in out) >= 12:
+        if len(out) >= 3 and sum(len(s.blocks) for s in out) >= 30:
             return
         progress("Looking for texel borders (blurry or video screenshot)")
         for cx, cy, (c, u, v) in edge_grids(rd.img):

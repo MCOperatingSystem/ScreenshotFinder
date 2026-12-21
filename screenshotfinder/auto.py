@@ -366,7 +366,16 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                      os.path.join(debug_dir, "covered") if debug_dir else None, more_hud=True)
         again.notes = out.notes + again.notes
         return again
-    if seen is not None and out.candidates:
+    if seen is not None and not out.candidates:
+        # The blocks couldn't confirm it, but the screen says where this is.
+        x, y, z = seen
+        bx = x + 0.5 if float(x).is_integer() else x      # block coordinates: the middle of the block
+        bz = z + 0.5 if float(z).is_integer() else z
+        out.candidates.append(Candidate((bx, y + 1.62, bz), cam0.yaw if cam0 else 0.0, cam0.pitch if cam0 else 0.0,
+                                        cam0.fov if cam0 else 70.0, float("nan"), 0, tag="screen"))
+        note("no place found from the blocks; the coordinates shown on screen are given instead (NOT checked "
+             "against the blocks)")
+    if seen is not None and out.candidates and out.candidates[0].tag != "screen":
         c = out.candidates[0]
         d = max(abs(c.eye[0] - seen[0]), abs(c.eye[2] - seen[2]))
         note(f"the blocks {'confirm' if d <= 2 else 'do NOT confirm'} the coordinates on screen "

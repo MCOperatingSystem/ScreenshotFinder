@@ -57,6 +57,9 @@ def cmd_find(a):
         sys.exit(2)
     for c in res.candidates:
         x, y, z = c.eye
+        if c.tag == "screen":
+            print(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f}   (read from the screen, not checked against the blocks)")
+            continue
         print(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
               f"   (from {c.clues} blocks"
               + (f" ({c.misses} not fitting)" if c.misses else "")

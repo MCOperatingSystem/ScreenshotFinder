@@ -224,6 +224,9 @@ class Window(QMainWindow):
         self.found = res
         for c in res.candidates:
             x, y, z = c.eye
+            if c.tag == "screen":
+                self.results.addItem(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f}   (read from the screen, not checked)")
+                continue
             self.results.addItem(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
                                  f"   ({c.clues} blocks, {c.plants} plants"
                                  + (f", {c.misses} not fitting" if c.misses else "") + ")")

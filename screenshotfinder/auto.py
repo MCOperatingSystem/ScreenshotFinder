@@ -222,7 +222,7 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     note(f"{tag}: {len(read)} grass/stone tops read texel by texel; camera now yaw "
                          f"{fit.camera.yaw:.2f}, pitch {fit.camera.pitch:.2f}, fov {fit.camera.fov:.1f}")
                     if rec:
-                        rec.texels(read, tag)
+                        rec.texels(read, tag, fit.camera)
                 if rec and rec.grid_drawn < 6 and fit.blocks:
                     rec.grid(fit.camera, fit.blocks, tag)
                 if len(fit.blocks) < 6:

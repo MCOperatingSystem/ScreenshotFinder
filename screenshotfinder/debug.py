@@ -136,12 +136,13 @@ class Recorder:
                 m = q.mean(axis=0)
                 name = pats[bl.pattern].spec
                 name = name if isinstance(name, str) else name[0]
-                d.text((float(m[0]) - 6, float(m[1]) - 5), ("G" if "grass" in name else "S") + str(bl.group), fill=col)
+                d.text((float(m[0]) - 6, float(m[1]) - 5), ("grass" if "grass" in name else "stone") + f" rot {bl.group}", fill=col)
         im.save(os.path.join(self.folder, "0-colours.png"))
         self.note(f"colours alone: {sum(len(s.blocks) for s in surfaces)} block tops on {len(surfaces)} surfaces")
 
-    def texels(self, read: dict, tag: str):
+    def texels(self, read: dict, tag: str, cam=None):
         im = _rgb8(self.img).convert("RGB")
+        feet = None if cam is None else cam.y - 1.62
         d = ImageDraw.Draw(im)
         for pos, (spec, allowed, q) in read.items():
             name = spec if isinstance(spec, str) else spec[0]
@@ -149,10 +150,16 @@ class Recorder:
             d.polygon([tuple(map(float, p)) for p in q], outline=col)
             d.line([tuple(map(float, q[0])), tuple(map(float, q[1]))], fill=(255, 40, 40), width=2)   # north edge
             m = np.asarray(q).mean(axis=0)
-            d.text((float(m[0]) - 6, float(m[1]) - 5), ("G" if "grass" in name else "S") + "/".join(map(str, allowed)),
-                   fill=col)
+            rot = "/".join(map(str, allowed))
+            dh = None if feet is None else round(pos[1] + 1 - feet)   # top face vs the player's feet
+            qa = np.asarray(q, dtype=float)
+            if min(np.linalg.norm(qa - np.roll(qa, 1, axis=0), axis=1)) >= 70:
+                label = ("grass" if "grass" in name else "stone") + f" rot {rot}" + ("" if dh is None else f"\nheight {dh:+d}")
+            else:   # small on screen: short form
+                label = f"r{rot}" + ("" if dh is None else f" h{dh:+d}")
+            d.multiline_text((float(m[0]), float(m[1])), label, fill=col, anchor="mm", align="center")
         im.save(os.path.join(self.folder, f"2-texels-{tag}.png"))
-        self.note(f"{tag}: texel reading: {len(read)} tops (red edge = north side of each block)")
+        self.note(f"{tag}: texel reading: {len(read)} tops (red edge = north side of each block, rot/r = texture rotation read, height/h = top of the block vs your feet)")
 
     def rebuild(self, cam: Camera, rb, plants: list, assets, tag: str):
         from .models import model_quads, render_quads
@@ -163,13 +170,27 @@ class Recorder:
 
         accepted = {(f.pos, f.face) for f in rb.faces if f.accepted}
         faces = [k for k in rb.chosen if k in accepted]
-        drawn, ids, z = render(cam, faces, lambda p, f: rb.chosen[(p, f)], background=(0, 0, 0), return_depth=True)
+        # Steps between read tops: draw the side wall down to the lower neighbour, so
+        # each terrace shows at the height it was read at.
+        tops = {p: rb.chosen[(p, f)] for p, f in faces if f == "up"}
+        side = _side_textures(assets)
+        walls = {}
+        for (x, y, zz), _ in tops.items():
+            for face, (dx, dz) in (("east", (1, 0)), ("west", (-1, 0)), ("south", (0, 1)), ("north", (0, -1))):
+                low = [q[1] for q in tops if (q[0], q[2]) == (x + dx, zz + dz)]
+                if not low or max(low) >= y:
+                    continue
+                for yy in range(max(low) + 1, y + 1):
+                    walls[((x, yy, zz), face)] = side[0] if yy == y else side[1]
+        drawn, ids, z = render(cam, faces + list(walls),
+                               lambda p, f: rb.chosen[(p, f)] if (p, f) in rb.chosen else walls[(p, f)],
+                               background=(0, 0, 0), return_depth=True)
         models = plant_models(assets)
         for c in plants:
             m = models.get(c["label"])
             if m is None:
                 continue
-            pos = (c["dx"], 0, c["dz"])
+            pos = (c["dx"], c.get("dy", 0), c["dz"])
             off = _off(c["label"], c["x"][len(c["x"]) // 2], c["z"][len(c["z"]) // 2],
                        c["y"][len(c["y"]) // 2] if c.get("y") else 7)
             render_quads(cam, model_quads(assets, m, pos, off), drawn, z)
@@ -196,6 +217,18 @@ class Recorder:
         self.note(f"rebuild {tag}: camera eye ({cam.x:.3f}, {cam.y:.3f}, {cam.z:.3f}) yaw {cam.yaw:.2f} pitch {cam.pitch:.2f} "
                   f"fov {cam.fov:.1f}; {len(rb.faces)} faces tried, {len(faces)} recognised, scene match {rb.verify_score:.3f}; "
                   f"{len(plants)} plants: " + ", ".join(f"{p['label'].split(':')[1]}@{p['dx']},{p['dz']}" for p in plants))
+
+
+def _side_textures(assets):
+    """(grass side, dirt) patches for the walls between read tops."""
+    out = []
+    for name in ("block/grass_block_side", "block/dirt"):
+        try:
+            t = assets.texture(name)
+            out.append(t[..., :3] * t[..., 3:4] + 0.5 * (1 - t[..., 3:4]))
+        except KeyError:
+            out.append(np.full((1, 1, 3), 0.45, dtype=np.float32))
+    return out
 
 
 def _match_colour(drawn, shot, known, sigma: float = 24.0):
@@ -235,7 +268,7 @@ def block_map(cam: Camera, rb, assets, max_px: int = 1400) -> Image.Image:
     im = Image.new("RGB", ((x1 - x0) * S, (z1 - z0) * S + head), (24, 24, 28))
     d = ImageDraw.Draw(im)
     d.text((6, 4), "North is up. Each square: a block top read, in the rotation recognised.", fill=(230, 230, 230))
-    d.text((6, 20), "Label: rotation (M = mirrored) / height of the top compared with your feet. Red: not sure.",
+    d.text((6, 20), "Label: rotation (M = mirrored), then h = height of the top compared with your feet. Red: not sure.",
            fill=(230, 230, 230))
     names: dict = {}
     feet = cam.y - 1.62
@@ -254,7 +287,7 @@ def block_map(cam: Camera, rb, assets, max_px: int = 1400) -> Image.Image:
         rn = names[f.block]
         rot = "/".join(rn[v] if v < len(rn) else str(v) for v in f.allowed[:2])
         dh = int(round(y + 1 - feet))
-        label = f"{rot}\n{dh:+d}" if S >= 32 else rot
+        label = f"{rot}\nh {dh:+d}" if S >= 32 else rot
         d.rectangle([px + 1, py + 1, px + 2 + 6 * max(len(l) for l in label.split(chr(10))), py + (24 if S >= 32 else 12)],
                     fill=(0, 0, 0))
         d.text((px + 2, py + 1), label, fill=(255, 255, 0))

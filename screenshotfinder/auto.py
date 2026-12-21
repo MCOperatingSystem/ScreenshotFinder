@@ -197,8 +197,6 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     per[pos[1] + 1] = per.get(pos[1] + 1, 0) + 1
                 if len(per) > 1:
                     note(f"{tag}: block tops per height " + ", ".join(f"{k:+d}: {v}" for k, v in sorted(per.items())))
-                if rec and rec.grid_drawn < 6:
-                    rec.grid(fit.camera, fit.blocks, tag)
                 # Read the grass and stone tops texel by texel from the grid found, on every
                 # height around it; their texel borders also fine-tune the camera.
                 progress(f"Reading block tops texel by texel (yaw {fit.camera.yaw:.1f})")
@@ -212,7 +210,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     if len(read2) >= len(read):
                         read, fit.camera = read2, cam2
                     cols = {(x, z) for (x, _, z) in read}
-                    blocks = {p: b for p, b in fit.blocks.items() if (p[0], p[2]) not in cols}
+                    # Grass and stone tops are only kept where they were read texel by texel:
+                    # the coarse reading can put one on the wrong height (a floor block one
+                    # level too low looks almost the same far away).
+                    known = {pat.spec if isinstance(pat.spec, str) else pat.spec[0] for pat in pats}
+                    blocks = {p: b for p, b in fit.blocks.items() if (p[0], p[2]) not in cols
+                              and (b if isinstance(b, str) else b[0]) not in known}
                     blocks.update({p: v[0] for p, v in read.items()})
                     fit.blocks = blocks
                     corners_of = {p: v[2] for p, v in read.items()}
@@ -220,6 +223,8 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                          f"{fit.camera.yaw:.2f}, pitch {fit.camera.pitch:.2f}, fov {fit.camera.fov:.1f}")
                     if rec:
                         rec.texels(read, tag)
+                if rec and rec.grid_drawn < 6 and fit.blocks:
+                    rec.grid(fit.camera, fit.blocks, tag)
                 if len(fit.blocks) < 6:
                     note(f"{tag}: only {len(fit.blocks)} block tops recognised (grid score {fit.score:.2f}), skipped")
                     continue
@@ -255,6 +260,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                 search(algo, jobs[-1])
             if out.candidates:
                 break
+        if not out.candidates:
+            # A misjudged plant offset rules the right place out: before reading the
+            # picture again another way, search again with the blocks alone.
+            for job in jobs:
+                if job[3] and not out.candidates:
+                    search(algo, job, use_plants=False)
         if out.candidates or tried_edges:
             break
         stages = None

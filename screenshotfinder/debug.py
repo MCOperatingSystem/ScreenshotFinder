@@ -4,6 +4,8 @@
                  (red x, green y, blue z); grey edges matched nothing.
   2-grid.png     the block grid of each surface found, drawn on the screenshot:
                  green cells were recognised as a block top, red ones were not.
+  0-colours.png  block tops found from their colours alone, before anything
+                 about the camera is known (one colour per flat surface).
   2-texels.png   block tops read texel by texel: each outline is where the
                  texels say the block begins and ends; the label is the block
                  (G grass, S stone) and the texture rotation read (variant).
@@ -115,6 +117,23 @@ class Recorder:
             over = Image.alpha_composite(Image.fromarray(fill, "RGBA"), over)
         Image.alpha_composite(im, over).convert("RGB").save(os.path.join(self.folder, f"2-grid-{tag}.png"))
         self.grid_drawn += 1
+
+    def colours(self, surfaces, pats):
+        """Blocks found from colours alone, before any camera: one colour per surface."""
+        im = _rgb8(self.img).convert("RGB")
+        d = ImageDraw.Draw(im)
+        cols = [(255, 230, 0), (0, 220, 255), (255, 80, 200), (120, 255, 80), (255, 140, 0), (160, 120, 255)]
+        for n, surf in enumerate(surfaces):
+            col = cols[n % len(cols)]
+            for (i, j), bl in surf.blocks.items():
+                q = surf.corners(i, j)
+                d.polygon([tuple(map(float, p)) for p in q], outline=col)
+                m = q.mean(axis=0)
+                name = pats[bl.pattern].spec
+                name = name if isinstance(name, str) else name[0]
+                d.text((float(m[0]) - 6, float(m[1]) - 5), ("G" if "grass" in name else "S") + str(bl.group), fill=col)
+        im.save(os.path.join(self.folder, "0-colours.png"))
+        self.note(f"colours alone: {sum(len(s.blocks) for s in surfaces)} block tops on {len(surfaces)} surfaces")
 
     def texels(self, read: dict, tag: str):
         im = _rgb8(self.img).convert("RGB")

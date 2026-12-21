@@ -12,7 +12,8 @@ from .ground import Plane, TopLibrary, _edges, _resultant, _surface_edges, fit_p
 from .plants import measure
 from .rebuild import rebuild
 from .solver import WORLD, chance_matches, solve
-from .texels import adjust_to_texels, patterns
+from .ground import GroundFit
+from .texels import adjust_to_texels, camera_from_surface, fov_from_blocks, patterns, read_without_camera, turned
 from .texels import read_tops as read_texels
 
 # Without plant offsets only a box can be searched; this is the box when none is given.
@@ -89,34 +90,41 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         if rec:
             rec.note(msg)
 
-    progress("Finding the camera angle")
-    down = top_down(img, fov)
-    if down:
-        # Straight down at flat ground: no vanishing points, and the FOV can't be seen
-        # (it only scales the eye height, which the solver doesn't use).
-        ang, height = down
-        fov = ang.fov
-        note(f"camera: looking straight down, yaw {ang.yaw:.2f} (+ k*90); ground {height:.2f} below the eye "
-             f"at fov {ang.fov:.0f}")
-        planes = [Plane(height, 0, 0, ang.score)]
-    else:
-        try:
-            ang = estimate(img, fov=fov) if fov else _fov_from_texels(img, progress)
-        except ValueError as e:
-            note(f"camera: {e}")
-            return out
-        note(f"camera: yaw {ang.yaw:.2f} (+ k*90), pitch {ang.pitch:.2f}, fov {ang.fov:.1f}")
-    if rec:
-        rec.angles(ang.yaw, ang.pitch, ang.fov)
-    if not down:
-        progress("Finding flat ground")
-        planes = plane_heights(img, ang.yaw, ang.pitch, ang.fov)
-    note("flat surfaces (eye height above them): " + ", ".join(f"{p.height:.2f} (strength {p.strength:.3f})" for p in planes))
-    if not planes:
-        note("no flat ground with sharp textures found")
-        return out
     lib = library or TopLibrary(assets)
     pats = patterns(assets)
+    h_img, w_img = img.shape[:2]
+
+    def straight_edges():
+        """The older way: camera angles from straight edges, FOV from the texel rhythm."""
+        nonlocal fov
+        progress("Finding the camera angle")
+        down = top_down(img, fov)
+        if down:
+            # Straight down at flat ground: no vanishing points, and the FOV can't be seen
+            # (it only scales the eye height, which the solver doesn't use).
+            ang, height = down
+            fov = ang.fov
+            note(f"camera: looking straight down, yaw {ang.yaw:.2f} (+ k*90); ground {height:.2f} below the eye "
+                 f"at fov {ang.fov:.0f}")
+            planes = [Plane(height, 0, 0, ang.score)]
+        else:
+            try:
+                ang = estimate(img, fov=fov) if fov else _fov_from_texels(img, progress)
+            except ValueError as e:
+                note(f"camera: {e}")
+                return None
+            note(f"camera: yaw {ang.yaw:.2f} (+ k*90), pitch {ang.pitch:.2f}, fov {ang.fov:.1f}")
+        if rec:
+            rec.angles(ang.yaw, ang.pitch, ang.fov)
+        if not down:
+            progress("Finding flat ground")
+            planes = plane_heights(img, ang.yaw, ang.pitch, ang.fov)
+        note("flat surfaces (eye height above them): " + ", ".join(f"{p.height:.2f} (strength {p.strength:.3f})" for p in planes))
+        if not planes:
+            note("no flat ground with sharp textures found")
+            return None
+        return [(f"surface {p.height:.2f} below the eye", p, ang) for p in planes[:3]]
+
     jobs = []
 
     def search(picker, job, use_plants=True, misses=0):
@@ -132,74 +140,120 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
             out.candidates.append(Candidate(eye, yaw, fit.camera.pitch, fit.camera.fov, res["expected_false_matches"],
                                             len(textures), len(offs), hit.get("misses", 0)))
 
-    for plane in planes[:3]:
+    # First the colours alone: one-texel spots of grass and stone, the texels around
+    # them looked up in the remembered rotations, block by block. The camera (with
+    # its FOV) is worked out afterwards from the blocks found.
+    progress("Finding grass and stone blocks from their colours")
+    surfaces = read_without_camera(img, assets, pats=pats, progress=progress)
+    if rec:
+        rec.colours(surfaces, pats)
+    cam0 = None
+    if surfaces:
+        fv = fov
+        if fv is None:
+            # every block found is a level square block top: only one FOV shows them all so
+            first = camera_from_surface(surfaces[0], w_img, h_img)
+            fv = fov_from_blocks(surfaces, w_img, h_img, first.fov if first else 70.0)
+        if fv is not None:
+            cam0 = camera_from_surface(surfaces[0], w_img, h_img, fv)
+    if cam0 is not None:
+        note(f"blocks found from colours alone (no camera yet): {sum(len(s_.blocks) for s_ in surfaces)} tops on "
+             f"{len(surfaces)} surfaces; camera from them: yaw {cam0.yaw % 90:.2f} (+ k*90), pitch {cam0.pitch:.2f}, "
+             f"fov {cam0.fov:.1f}, eye {cam0.y:.2f} above the biggest surface")
+        if rec:
+            rec.angles(cam0.yaw, cam0.pitch, cam0.fov)
+        stages = [("from colours", None, None)]
+    else:
+        note("no grass or stone texels found from colours alone; using straight edges instead")
+        stages = None
+
+    def fits_of(stage):
+        label, plane, ang = stage
+        if plane is None:
+            return 0.0, [GroundFit(turned(cam0, k), {}, 0.0, k) for k in range(4)]
         progress(f"Fitting the block grid {plane.height:.2f} blocks below the eye")
         yaw, pitch, fv, H, _ = refine(img, ang.yaw, ang.pitch, ang.fov, plane.height, fit_fov=fov is None)
         note(f"surface {H:.3f} below the eye; refined yaw {yaw:.2f}, pitch {pitch:.2f}, fov {fv:.1f}")
-        for fit in fit_plane(img, yaw, pitch, fv, Plane(H, 0, 0, 0), lib):
-            tag = f"h{H:.2f}-yaw{fit.camera.yaw % 360:.0f}"
-            per = {}
-            for pos in fit.blocks:
-                per[pos[1] + 1] = per.get(pos[1] + 1, 0) + 1
-            if len(per) > 1:
-                note(f"{tag}: block tops per height " + ", ".join(f"{k:+d}: {v}" for k, v in sorted(per.items())))
-            if rec and rec.grid_drawn < 6:
-                rec.grid(fit.camera, fit.blocks, tag)
-            # Read the grass and stone tops texel by texel from the grid found, on every
-            # height around it; their texel borders also fine-tune the camera.
-            progress(f"Reading block tops texel by texel (yaw {fit.camera.yaw:.1f})")
-            ys = [p[1] + 1 for p in fit.blocks] or [int(round(fit.camera.y - H))]
-            tops = range(min(ys) - 3, min(max(ys) + 4, int(np.floor(fit.camera.y)) + 1))
-            read, _ = read_texels(img, fit.camera, assets, tops, pats=pats)
-            corners_of = {}
-            if read:
-                cam2 = adjust_to_texels(fit.camera, read)
-                read2, _ = read_texels(img, cam2, assets, tops, pats=pats)
-                if len(read2) >= len(read):
-                    read, fit.camera = read2, cam2
-                cols = {(x, z) for (x, _, z) in read}
-                blocks = {p: b for p, b in fit.blocks.items() if (p[0], p[2]) not in cols}
-                blocks.update({p: v[0] for p, v in read.items()})
-                fit.blocks = blocks
-                corners_of = {p: v[2] for p, v in read.items()}
-                note(f"{tag}: {len(read)} grass/stone tops read texel by texel; camera now yaw "
-                     f"{fit.camera.yaw:.2f}, pitch {fit.camera.pitch:.2f}, fov {fit.camera.fov:.1f}")
+        return H, fit_plane(img, yaw, pitch, fv, Plane(H, 0, 0, 0), lib)
+
+    tried_edges = False
+    while True:
+        if stages is None:
+            if tried_edges:
+                break
+            tried_edges = True
+            stages = straight_edges()
+            if not stages:
+                break
+        for stage in stages:
+            H, fits = fits_of(stage)
+            for fit in fits:
+                tag = f"h{H:.2f}-yaw{fit.camera.yaw % 360:.0f}" if H else f"colours-yaw{fit.camera.yaw % 360:.0f}"
+                per = {}
+                for pos in fit.blocks:
+                    per[pos[1] + 1] = per.get(pos[1] + 1, 0) + 1
+                if len(per) > 1:
+                    note(f"{tag}: block tops per height " + ", ".join(f"{k:+d}: {v}" for k, v in sorted(per.items())))
+                if rec and rec.grid_drawn < 6:
+                    rec.grid(fit.camera, fit.blocks, tag)
+                # Read the grass and stone tops texel by texel from the grid found, on every
+                # height around it; their texel borders also fine-tune the camera.
+                progress(f"Reading block tops texel by texel (yaw {fit.camera.yaw:.1f})")
+                ys = [p[1] + 1 for p in fit.blocks] or ([int(round(fit.camera.y - H))] if H else [-5, 0])
+                tops = range(min(ys) - 3, min(max(ys) + 4, int(np.floor(fit.camera.y)) + 1))
+                read, _ = read_texels(img, fit.camera, assets, tops, pats=pats)
+                corners_of = {}
+                if read:
+                    cam2 = adjust_to_texels(fit.camera, read)
+                    read2, _ = read_texels(img, cam2, assets, tops, pats=pats)
+                    if len(read2) >= len(read):
+                        read, fit.camera = read2, cam2
+                    cols = {(x, z) for (x, _, z) in read}
+                    blocks = {p: b for p, b in fit.blocks.items() if (p[0], p[2]) not in cols}
+                    blocks.update({p: v[0] for p, v in read.items()})
+                    fit.blocks = blocks
+                    corners_of = {p: v[2] for p, v in read.items()}
+                    note(f"{tag}: {len(read)} grass/stone tops read texel by texel; camera now yaw "
+                         f"{fit.camera.yaw:.2f}, pitch {fit.camera.pitch:.2f}, fov {fit.camera.fov:.1f}")
+                    if rec:
+                        rec.texels(read, tag)
+                if len(fit.blocks) < 6:
+                    note(f"{tag}: only {len(fit.blocks)} block tops recognised (grid score {fit.score:.2f}), skipped")
+                    continue
+                under = {(x, y - d, z) for (x, y, z) in fit.blocks for d in range(1, 4)} - set(fit.blocks)
+                rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",), occluders=under,
+                             corners_of=corners_of)
+                if len(rb.textures) < 6 or rb.verify_score < 0.6:
+                    note(f"{tag}: rebuild check failed ({len(rb.textures)} verified tops, scene match {rb.verify_score:.2f})")
+                    if rec:
+                        rec.rebuild(fit.camera, rb, [], assets, tag)
+                    continue
+                o = rb.origin
+                offsets = []
+                if plants:
+                    progress(f"Measuring plant offsets (yaw {fit.camera.yaw:.1f})")
+                    found = measure(img, fit.camera, fit.blocks, assets, library=lib)
+                    for c in found:
+                        offsets.append({"dx": c["dx"] - o[0], "dz": c["dz"] - o[2], "x": c["x"], "y": c["y"], "z": c["z"],
+                                        "label": c["label"]})
                 if rec:
-                    rec.texels(read, tag)
-            if len(fit.blocks) < 6:
-                note(f"{tag}: only {len(fit.blocks)} block tops recognised (grid score {fit.score:.2f}), skipped")
-                continue
-            under = {(x, y - d, z) for (x, y, z) in fit.blocks for d in range(1, 4)} - set(fit.blocks)
-            rb = rebuild(img, fit.camera, fit.blocks, assets, only_faces=("up",), occluders=under,
-                         corners_of=corners_of)
-            if len(rb.textures) < 6 or rb.verify_score < 0.6:
-                note(f"{tag}: rebuild check failed ({len(rb.textures)} verified tops, scene match {rb.verify_score:.2f})")
-                if rec:
-                    rec.rebuild(fit.camera, rb, [], assets, tag)
-                continue
-            o = rb.origin
-            offsets = []
-            if plants:
-                progress(f"Measuring plant offsets (yaw {fit.camera.yaw:.1f})")
-                found = measure(img, fit.camera, fit.blocks, assets, library=lib)
-                for c in found:
-                    offsets.append({"dx": c["dx"] - o[0], "dz": c["dz"] - o[2], "x": c["x"], "y": c["y"], "z": c["z"],
-                                    "label": c["label"]})
-            if rec:
-                rec.rebuild(fit.camera, rb, found if plants else [], assets, tag)
-            box = region
-            if box is None:
-                if len(offsets) >= 5:
-                    box = dict(WORLD, y_min=y_range[0], y_max=y_range[1])
-                else:
-                    box = {"x_min": -DEFAULT_BOX, "x_max": DEFAULT_BOX, "y_min": y_range[0], "y_max": y_range[1],
-                           "z_min": -DEFAULT_BOX, "z_max": DEFAULT_BOX}
-            where = "the whole world" if box["x_max"] - box["x_min"] > 1_000_000 else "the search box"
-            progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
-            jobs.append((tag, where, rb.textures, offsets, box, fit, o))
-            search(algo, jobs[-1])
-        if out.candidates:
+                    rec.rebuild(fit.camera, rb, found if plants else [], assets, tag)
+                box = region
+                if box is None:
+                    if len(offsets) >= 5:
+                        box = dict(WORLD, y_min=y_range[0], y_max=y_range[1])
+                    else:
+                        box = {"x_min": -DEFAULT_BOX, "x_max": DEFAULT_BOX, "y_min": y_range[0], "y_max": y_range[1],
+                               "z_min": -DEFAULT_BOX, "z_max": DEFAULT_BOX}
+                where = "the whole world" if box["x_max"] - box["x_min"] > 1_000_000 else "the search box"
+                progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
+                jobs.append((tag, where, rb.textures, offsets, box, fit, o))
+                search(algo, jobs[-1])
+            if out.candidates:
+                break
+        if out.candidates or tried_edges:
             break
+        stages = None
     if not out.candidates and jobs:
         # One misread face or misjudged plant offset rules the right place out, and a
         # screenshot from another version only matches with that version's texture

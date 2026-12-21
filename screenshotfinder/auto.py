@@ -12,6 +12,7 @@ from .ground import Plane, TopLibrary, _edges, _resultant, _surface_edges, fit_p
 from .plants import measure
 from .rebuild import rebuild
 from .solver import WORLD, chance_matches, solve
+from .debug import block_map
 from .ground import GroundFit
 from .texels import adjust_to_texels, camera_from_surface, fov_from_blocks, patterns, read_without_camera, turned
 from .texels import read_tops as read_texels
@@ -30,12 +31,14 @@ class Candidate:
     clues: int
     plants: int = 0
     misses: int = 0            # texture clues that disagree here (misread faces)
+    tag: str = ""              # which reading found it (a key of FindResult.maps)
 
 
 @dataclass
 class FindResult:
     candidates: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    maps: dict = field(default_factory=dict)   # tag -> top-down map (PIL image) of the blocks read
 
 
 PICKER_VERSIONS = {"legacy": "1.12.2 or older", "next-long": "1.13 to 1.21.1", "next-int": "1.21.2 or newer"}
@@ -138,7 +141,7 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
             eye = (hit["x"] - o[0] + fit.camera.x, hit["y"] - o[1] + fit.camera.y, hit["z"] - o[2] + fit.camera.z)
             yaw = (fit.camera.yaw + 180) % 360 - 180
             out.candidates.append(Candidate(eye, yaw, fit.camera.pitch, fit.camera.fov, res["expected_false_matches"],
-                                            len(textures), len(offs), hit.get("misses", 0)))
+                                            len(textures), len(offs), hit.get("misses", 0), tag))
 
     # First the colours alone: one-texel spots of grass and stone, the texels around
     # them looked up in the remembered rotations, block by block. The camera (with
@@ -228,6 +231,7 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     if rec:
                         rec.rebuild(fit.camera, rb, [], assets, tag)
                     continue
+                out.maps[tag] = block_map(fit.camera, rb, assets)
                 o = rb.origin
                 offsets = []
                 if plants:

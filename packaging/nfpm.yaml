@@ -1,6 +1,6 @@
 # One description for the .deb, .rpm and Arch package (built by nfpm in CI).
 name: screenshotfinder
-arch: amd64
+arch: ${PKG_ARCH}
 platform: linux
 version: ${VERSION}
 section: games

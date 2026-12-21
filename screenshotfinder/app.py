@@ -126,6 +126,8 @@ class Window(QMainWindow):
         self.find_btn.clicked.connect(self.start)
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(lambda it: QGuiApplication.clipboard().setText(it.text().split("   ")[0]))
+        self.results.currentRowChanged.connect(self.show_map)
+        self.found = None
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -133,7 +135,8 @@ class Window(QMainWindow):
         side = QVBoxLayout()
         side.addLayout(form)
         side.addWidget(self.find_btn)
-        side.addWidget(QLabel("Places that fit (double-click copies the /tp command):"))
+        side.addWidget(QLabel("Places that fit (click one to see the blocks read from above; "
+                              "double-click copies the /tp command):"))
         side.addWidget(self.results, 1)
         side.addWidget(self.log, 1)
         left = QVBoxLayout()
@@ -218,11 +221,37 @@ class Window(QMainWindow):
         if not res.candidates:
             self.log.appendPlainText("No place found. Try a larger search distance, the right version, "
                                      "or a screenshot with more flat ground close to the camera.")
+        self.found = res
         for c in res.candidates:
             x, y, z = c.eye
             self.results.addItem(f"/tp @s {x:.2f} {y - 1.62:.2f} {z:.2f} {c.yaw:.1f} {c.pitch:.1f}"
                                  f"   ({c.clues} blocks, {c.plants} plants"
                                  + (f", {c.misses} not fitting" if c.misses else "") + ")")
+
+        if res.candidates:
+            self.results.setCurrentRow(0)
+        elif res.maps:
+            self._show_image(next(iter(res.maps.values())))
+            self.log.appendPlainText("The picture shows the blocks read from above (north up).")
+
+    def show_map(self, row):
+        """Shows the blocks read for that place from above: each in the texture
+        rotation recognised, where it sits relative to the camera."""
+        if self.found is None or not (0 <= row < len(self.found.candidates)):
+            return
+        im = self.found.maps.get(self.found.candidates[row].tag)
+        if im is not None:
+            self._show_image(im)
+
+    def _show_image(self, im):
+        import io
+
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        pm = QPixmap()
+        pm.loadFromData(buf.getvalue())
+        self.preview.setPixmap(pm.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
 
     def failed(self, msg):
         self._stop()

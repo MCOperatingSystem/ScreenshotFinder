@@ -9,6 +9,11 @@
   2-texels.png   block tops read texel by texel: each outline is where the
                  texels say the block begins and ends; the label is the block
                  (G grass, S stone) and the texture rotation read (variant).
+  5-map.png      seen from above, north up: every block top read, drawn in the
+                 texture rotation it was read as, where it sits relative to you
+                 (white dot and arrow: you and where you look). Label: rotation
+                 (M = mirrored), then the top's height compared with your feet.
+                 Red outline: read, but not sure enough to use.
   3-rebuild.png  screenshot | the rebuilt blocks and plants drawn in 3D from the
                  camera that was found | difference (dark = agrees).
   report.txt     every number behind the pictures.
@@ -180,6 +185,7 @@ class Recorder:
         if w * 3 > 3000:
             side = side.resize((3000, int(h * 3000 / (w * 3))))
         side.save(os.path.join(self.folder, f"3-rebuild-{tag}.png"))
+        block_map(cam, rb, assets).save(os.path.join(self.folder, f"5-map-{tag}.png"))
         # Close-up of the picture's centre, screenshot over rebuild, to compare texels.
         ch, cw = min(h, 160), min(w, 240)
         y0, x0 = (h - ch) // 2, (w - cw) // 2
@@ -205,3 +211,59 @@ def _match_colour(drawn, shot, known, sigma: float = 24.0):
         b = ndimage.gaussian_filter(drawn[..., c] * m, sigma) / wsum
         out[..., c] = np.where(known, np.clip(drawn[..., c] * a / np.maximum(b, 1e-3), 0, 1), drawn[..., c])
     return out
+
+
+def _rotation_names(assets, name: str) -> list[str]:
+    from .variants import random_variants
+
+    try:
+        vars_ = next(iter(random_variants(assets, name).values()))
+    except (StopIteration, Exception):
+        return []
+    return [f"{v.y}°" + (" M" if "mirrored" in v.model else "") for v in vars_]
+
+
+def block_map(cam: Camera, rb, assets, max_px: int = 1400) -> Image.Image:
+    """Top-down map (north up) of the block tops read: each drawn with the texture
+    rotation recognised, at its place relative to the eye."""
+    tops = [f for f in rb.faces if f.face == "up"]
+    xs = [f.pos[0] for f in tops] + [int(np.floor(cam.x))]
+    zs = [f.pos[2] for f in tops] + [int(np.floor(cam.z))]
+    x0, x1, z0, z1 = min(xs) - 1, max(xs) + 2, min(zs) - 1, max(zs) + 2
+    head = 40
+    S = int(max(12, min(48, max_px / max(x1 - x0, z1 - z0))))
+    im = Image.new("RGB", ((x1 - x0) * S, (z1 - z0) * S + head), (24, 24, 28))
+    d = ImageDraw.Draw(im)
+    d.text((6, 4), "North is up. Each square: a block top read, in the rotation recognised.", fill=(230, 230, 230))
+    d.text((6, 20), "Label: rotation (M = mirrored) / height of the top compared with your feet. Red: not sure.",
+           fill=(230, 230, 230))
+    names: dict = {}
+    feet = cam.y - 1.62
+    for f in sorted(tops, key=lambda f: f.pos[1]):      # higher tops drawn over lower ones
+        x, y, z = f.pos
+        px, py = (x - x0) * S, (z - z0) * S + head
+        patch = rb.chosen.get((f.pos, "up"))
+        if patch is not None:
+            tile = _rgb8(patch).resize((S, S), Image.NEAREST)
+            im.paste(tile, (px, py))
+        else:
+            d.rectangle([px, py, px + S - 1, py + S - 1], fill=(70, 70, 70))
+        d.rectangle([px, py, px + S - 1, py + S - 1], outline=(255, 255, 255))
+        if f.block not in names:
+            names[f.block] = _rotation_names(assets, f.block)
+        rn = names[f.block]
+        rot = "/".join(rn[v] if v < len(rn) else str(v) for v in f.allowed[:2])
+        dh = int(round(y + 1 - feet))
+        label = f"{rot}\n{dh:+d}" if S >= 32 else rot
+        d.rectangle([px + 1, py + 1, px + 2 + 6 * max(len(l) for l in label.split(chr(10))), py + (24 if S >= 32 else 12)],
+                    fill=(0, 0, 0))
+        d.text((px + 2, py + 1), label, fill=(255, 255, 0))
+    for f in tops:      # unsure ones on top, so their outline isn't hidden by a neighbour's
+        if not f.accepted:
+            px, py = (f.pos[0] - x0) * S, (f.pos[2] - z0) * S + head
+            d.rectangle([px, py, px + S - 1, py + S - 1], outline=(255, 40, 40), width=2)
+    ex, ez = (cam.x - x0) * S, (cam.z - z0) * S + head
+    d.ellipse([ex - 6, ez - 6, ex + 6, ez + 6], fill=(255, 255, 255), outline=(0, 0, 0))
+    yw = np.radians(cam.yaw)
+    d.line([ex, ez, ex - np.sin(yw) * 2.5 * S, ez + np.cos(yw) * 2.5 * S], fill=(255, 255, 255), width=3)
+    return im

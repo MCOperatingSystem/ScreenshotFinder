@@ -25,3 +25,35 @@ def test_plain_screenshot_is_kept_whole():
     assert game_rect(img) == (0, 0, 1280, 720)
     m = hud_mask(img)
     assert m[700, 640] and m[360, 640] and not m[100, 100]
+
+
+def test_reads_coordinates_drawn_in_the_game_font():
+    import os
+
+    import pytest
+
+    from screenshotfinder.assets import Assets, find_client_jar
+    from screenshotfinder.prep import _glyphs, coordinates, read_text
+
+    try:
+        assets = Assets(os.environ.get("MC_CLIENT_JAR") or find_client_jar("26.4"))
+    except Exception as e:
+        pytest.skip(str(e))
+    font = assets.zip.read("assets/minecraft/textures/font/ascii.png")
+    glyphs = _glyphs(font)
+    g = 2
+    img = np.full((60, 400, 3), 90, dtype=np.uint8)
+    x = 10
+    for ch in "-457, 65, -463":
+        if ch == " ":
+            x += 4 * g
+            continue
+        off, bm = glyphs[ch]
+        for (yy, xx) in zip(*np.nonzero(bm)):
+            y0, x0 = 10 + (off + yy) * g, x + xx * g
+            img[y0 + g:y0 + 2 * g, x0 + g:x0 + 2 * g] = 255 // 4      # shadow
+        for (yy, xx) in zip(*np.nonzero(bm)):
+            y0, x0 = 10 + (off + yy) * g, x + xx * g
+            img[y0:y0 + g, x0:x0 + g] = 255
+        x += (bm.shape[1] + 1) * g
+    assert coordinates(read_text(img, font)) == (-457.0, 65.0, -463.0)

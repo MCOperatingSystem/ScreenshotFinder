@@ -161,6 +161,7 @@ class Block:
     score: float        # how well the remembered colours fit (correlation)
     margin: float       # ahead of the next best rotation
     texels: int         # texels read
+    small: bool = False  # read pixel by pixel (texels under ~1.5 px): borders less exact
 
 
 @dataclass
@@ -199,6 +200,7 @@ class Reader:
         self.min_px = min_px
         self.h, self.w = self.lum.shape
         self.covered = np.zeros((self.h, self.w), dtype=bool)
+        self.small_ok = False
         # every rotation of every block, also turned on the screen grid (k quarter turns):
         # without a camera the grid's s and t can point any way along the block's sides
         self.rows = [(p, g, k) for k in range(4) for p, pat in enumerate(pats) for g in range(len(pat.groups))]
@@ -265,8 +267,9 @@ class Reader:
         lum, rgb, ok = self.read_block(H, i, j)
         if ok.sum() < min_texels:
             # Texels under ~1.5 px (far away, or a screenshare at 720p): compare the
-            # block pixel by pixel with each rotation drawn at that size instead.
-            return self.classify_pixels(H, i, j, turn)
+            # block pixel by pixel with each rotation drawn at that size instead
+            # (only once the grid is settled: their borders can't pull it).
+            return self.classify_pixels(H, i, j, turn) if self.small_ok else None
         rows = self._turn(turn)
         sc = self.match(lum, ok, turn)
         fits = [k for k, r in enumerate(rows) if self._colour_fits(self.pats[self.rows[r][0]], rgb, ok)]
@@ -319,7 +322,7 @@ class Reader:
         best = max(fits, key=lambda k: sc[k])
         second = max((sc[k] for k in range(len(sc)) if not self.same[rows[best], rows[k]]), default=-1.0)
         p, g, _ = self.rows[rows[best]]
-        return Block(p, g, float(sc[best]), float(sc[best] - second), int(m.sum()))
+        return Block(p, g, float(sc[best]), float(sc[best] - second), int(m.sum()), small=True)
 
     # -- one surface
 
@@ -445,7 +448,16 @@ class Reader:
                           method="trf", loss="soft_l1", f_scale=0.02).x
         surf.H = make(p)
 
-    def grow(self, surf: Surface, accept: float = 0.6, margin: float = 0.08, max_blocks: int = 600):
+    def grow_small(self, surf: Surface):
+        """After the grid is settled: also the far tops too small to read texel by texel."""
+        self.small_ok = True
+        try:
+            self.grow(surf, refine=False)
+        finally:
+            self.small_ok = False
+
+    def grow(self, surf: Surface, accept: float = 0.6, margin: float = 0.08, max_blocks: int = 600,
+             refine: bool = True):
         """From the blocks read, steps to the touching blocks in every direction."""
         steps = ((1, 0), (-1, 0), (0, 1), (0, -1))
         todo = [(i + a, j + b) for (i, j) in surf.blocks for a, b in steps]
@@ -463,7 +475,7 @@ class Reader:
             surf.blocks[key] = bl
             added += 1
             todo += [(key[0] + a, key[1] + b) for a, b in steps]
-            if added in (1, 3, 6) or added % 10 == 0:
+            if refine and (added in (1, 3, 6) or added % 10 == 0):
                 # keep the grid on the texel borders as the surface grows, fitted to the
                 # blocks around the newest one
                 near = sorted(surf.blocks, key=lambda q: abs(q[0] - key[0]) + abs(q[1] - key[1]))[:9]
@@ -504,6 +516,7 @@ class Reader:
                     self.grow(surf)
                     if len(surf.blocks) < min_blocks:
                         continue
+                    self.grow_small(surf)
                     self.mark(surf)
                     out.append(surf)
                     progress(f"Read {sum(len(s.blocks) for s in out)} block tops texel by texel")
@@ -719,7 +732,34 @@ def grid_from_edges(mag, ang, cx, cy, R, min_d=4.0, max_d=60.0):
     A_ = np.array([n1, n2]); b = np.array([p1 + k1 * d1, p2 + k2 * d2])
     corner = np.linalg.solve(A_, b)
     if np.cross(np.append(u, 0), np.append(v, 0))[2] < 0: v = -v
+    # The spacing found can be a fraction of the texel (a texel's own shading or a
+    # second family of lines): texel borders lie on the lines and texel middles
+    # between them, which holds only at the right spacing.
+    u = u * _best_multiple(mag, corner, u, v)
+    v = v * _best_multiple(mag, corner, v, u)
     return corner, u, v
+
+def _best_multiple(mag, corner, a, b, reach: int = 3):
+    """How many found steps `a` make one texel side: the multiple whose lines (along b)
+    are much stronger edges than the lines halfway between them."""
+    h, w = mag.shape
+    best, ratio = 1, 0.0
+    tb = np.linspace(-reach, reach, 25)
+    for m in (1, 2, 3, 4):
+        on, off = [], []
+        for k in range(-reach, reach + 1):
+            for frac, bucket in ((0.0, on), (0.5, off)):
+                p = corner[None, :] + (k + frac) * m * a[None, :] + tb[:, None] * b[None, :]
+                x, y = p[:, 0].astype(int), p[:, 1].astype(int)
+                ok = (x >= 0) & (y >= 0) & (x < w) & (y < h)
+                bucket.extend(mag[y[ok], x[ok]])
+        if len(on) < 20 or len(off) < 20:
+            continue
+        r = float(np.mean(on)) / (float(np.mean(off)) + 1e-9)
+        if r > ratio * 1.15:
+            best, ratio = m, r
+    return best
+
 
 def _edges(img):
     a = np.asarray(img, np.float32)[..., :3]
@@ -768,6 +808,8 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
     tree = cKDTree(centres) if blobs else None
     out = []
 
+    _, _, mag, _ = _edges(rd.img)
+
     def seeds():
         """Grid guesses: one-colour spots first (sharp screenshots), then texel
         borders (screenshares and other video). (H0, reach, min_score, min_margin)."""
@@ -792,7 +834,13 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
                     if got is not None and (best is None or got[1] > best[1]):
                         best = got
             if best is not None and best[1] >= 12:
-                yield best[0], 15, 0.6, 0.15
+                # spots of one colour can be part of a texel (stone shades inside a texel)
+                H0 = best[0]
+                X, Y, _ = _apply(H0, np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+                c = np.array([X[0], Y[0]])
+                u, v = np.array([X[1], Y[1]]) - c, np.array([X[2], Y[2]]) - c
+                mu, mv = _best_multiple(mag, c, u, v), _best_multiple(mag, c, v, u)
+                yield H0 @ np.diag([mu, mv, 1.0]), 15, 0.6, 0.15
         if sum(len(s.blocks) for s in out) >= 12:
             return
         progress("Looking for texel borders (blurry or video screenshot)")
@@ -818,6 +866,7 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
         if len(surf.blocks) < min_blocks:
             continue
         rd.refine(surf)
+        rd.grow_small(surf)
         rd.mark(surf)
         out.append(surf)
         progress(f"Found {sum(len(s.blocks) for s in out)} block tops from their colours alone")
@@ -825,14 +874,15 @@ def read_without_camera(img, assets, pats=None, max_seeds: int = 600, max_surfac
     return out
 
 
-def camera_from_surface(surf: Surface, width: int, height: int, fov: float | None = None):
+def camera_from_surface(surf: Surface, width: int, height: int, fov: float | None = None, walls: bool = False):
     """The camera that sees a flat surface of blocks the way its texel grid shows
     it: angles, FOV and the eye's place above the surface (surface tops at y = 0,
     block (0, 0) of the surface at x 0..1, z 0..1; s along +x, t along +z).
 
     Square texels on a flat surface only look like this through one lens, so the
     FOV comes out of the grid itself. Returns None looking (almost) straight down,
-    where every FOV looks the same."""
+    where every FOV looks the same. With `walls`: [("top" or "wallN", camera)] for
+    the surface being a top or a wall, see _wall_cameras."""
     import math
 
     from .geometry import Camera
@@ -872,6 +922,8 @@ def camera_from_surface(surf: Surface, width: int, height: int, fov: float | Non
     R = np.stack([rx, ry, rz], 1)  # camera coords of the world axes (columns)
     t = a3 / mu                    # camera coords of the surface origin
     eye = -R.T @ t                 # world position of the eye (origin at the surface corner)
+    if walls:
+        return _wall_cameras(R, eye, width, height, fov)
     if eye[1] <= 0:
         return None
     # camera frame here is (right, up, forward); its forward axis in world coordinates
@@ -880,6 +932,43 @@ def camera_from_surface(surf: Surface, width: int, height: int, fov: float | Non
     yaw = math.degrees(math.atan2(-fw[0], fw[2]))
     return Camera(float(eye[0]), float(eye[1]), float(eye[2]), yaw=yaw, pitch=pitch,
                   width=width, height=height, fov=float(fov))
+
+
+def _wall_cameras(R, eye, width, height, fov, max_roll: float = 0.2):
+    """Cameras for the surface being a block top or a wall. A stone wall shows the
+    same texels as a stone top, so the grid alone can't tell. Minecraft's camera never
+    rolls: only the readings that keep the horizon level are kept, most level first."""
+    import math
+
+    from .geometry import Camera
+
+    I = np.eye(3)
+    rots = {"top": I}
+    for name, axis in (("wall", 0), ("wall", 2)):
+        for sgn in (1, -1):
+            c, s_ = 0.0, float(sgn)
+            if axis == 0:   # about x: y -> +-z
+                Q = np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]])
+            else:           # about z: y -> -+x
+                Q = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+            rots[f"{name}{len(rots)}"] = Q
+    out = []
+    for name, Q in rots.items():
+        R2 = R @ Q.T
+        right = R2.T @ np.array([1.0, 0, 0])
+        fw = R2.T @ np.array([0, 0, 1.0])
+        roll = abs(right[1])
+        if roll > max_roll:
+            continue
+        e = Q @ eye
+        if name == "top" and e[1] <= 0:
+            continue
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, -fw[1]))))
+        yaw = math.degrees(math.atan2(-fw[0], fw[2]))
+        out.append((roll, name, Camera(float(e[0]), float(e[1]), float(e[2]), yaw=yaw, pitch=pitch,
+                                       width=width, height=height, fov=float(fov))))
+    out.sort(key=lambda t: t[0])
+    return [(name, cam) for _, name, cam in out]
 
 
 def fov_from_blocks(surfaces: list, width: int, height: int, start_fov: float):
@@ -914,7 +1003,7 @@ def fov_from_blocks(surfaces: list, width: int, height: int, start_fov: float):
     S_, T_ = S_.ravel(), T_.ravel()
     blocks = []   # (seen pixels (9, 2), its own place in camera coords to start from)
     for surf in surfaces:
-        for (i, j) in surf.blocks:
+        for (i, j) in [k for k, b in surf.blocks.items() if not b.small]:
             Hb = _shift(surf.H, 16 * i, 16 * j)
             x, y, _ = _apply(Hb, S_, T_)
             pts = np.stack([x, y], 1)
@@ -1000,6 +1089,15 @@ def adjust_to_texels(cam, found: dict):
 
     if len(found) < 4:
         return cam
+    # Only tops big enough to be read texel by texel (texels of 1.5 px and up): the
+    # small far ones are told apart by their look, but their borders are less exact.
+    def side(q):
+        q = np.asarray(q, dtype=float)
+        return float(np.linalg.norm(q - np.roll(q, 1, axis=0), axis=1).min())
+
+    big = {p: v for p, v in found.items() if side(v[2]) >= 24}
+    if len(big) >= 4:
+        found = big
     W = np.concatenate([face_corners_world(p, "up") for p in found])
     Q = np.concatenate([v[2] for v in found.values()])
 

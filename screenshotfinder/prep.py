@@ -66,9 +66,11 @@ def game_rect(img: np.ndarray) -> tuple[int, int, int, int]:
     return x0, y0, x1, y1
 
 
-def hud_mask(img: np.ndarray) -> np.ndarray:
+def hud_mask(img: np.ndarray, more: bool = False) -> np.ndarray:
     """True where the HUD covers the world (hotbar, hearts, hunger, XP bar, crosshair,
-    chat). Places are fixed by the game's layout; sizes follow the GUI scale."""
+    chat). Places are fixed by the game's layout; sizes follow the GUI scale.
+    `more` also covers where the hands and held items are drawn and the corners
+    where UI mods put minimaps, effects and info panels."""
     a = np.asarray(img, dtype=np.float32)[..., :3]
     if a.max() > 1.5:
         a = a / 255.0
@@ -93,11 +95,129 @@ def hud_mask(img: np.ndarray) -> np.ndarray:
     if rows.any():
         ys = np.nonzero(rows)[0] + band.start
         m[ys.min():ys.max() + 1, left] = True
+    if more:
+        m[int(h * 0.55):, int(w * 0.62):] = True          # right hand / held item
+        m[int(h * 0.62):, :int(w * 0.30)] = True          # left hand (offhand)
+        cw, ch = int(w * 0.18), int(h * 0.32)
+        m[:ch, :cw] = True                                # minimaps, F3 left column top
+        m[:ch, w - cw:] = True                            # minimaps, effects, F3 right column top
     return m
 
 
-def prepare(img: np.ndarray):
+def prepare(img: np.ndarray, more: bool = False):
     """(game picture, HUD mask, (x0, y0) of the game picture in the screenshot)."""
     x0, y0, x1, y1 = game_rect(img)
     game = np.asarray(img)[y0:y1, x0:x1]
-    return game, hud_mask(game), (x0, y0)
+    return game, hud_mask(game, more), (x0, y0)
+
+
+# ------------------------------------------------------------- text on screen
+
+def text_scale_and_mask(img: np.ndarray):
+    """Minecraft draws HUD text (F3, chat, minimap coordinates) in its pixel font with
+    a shadow: the same shape one font pixel down and right at a quarter of the colour.
+    Returns (font pixel size in screen pixels, mask of light text pixels) or (0, None)."""
+    a = np.asarray(img, dtype=np.float32)[..., :3]
+    if a.max() > 1.5:
+        a = a / 255.0
+    lo, hi = a.min(axis=2), a.max(axis=2)
+    light = (lo > 0.55) & (hi - lo < 0.15)
+    best = (0, None, 0)
+    for g in range(1, 7):
+        sh = np.zeros_like(light)
+        q = a[g:, g:] * 4.0
+        close = (np.abs(q - a[:-g, :-g]).max(axis=2) < 0.06)
+        sh[:-g, :-g] = light[:-g, :-g] & close & ~light[g:, g:]
+        n = int(sh.sum())
+        if n > best[2]:
+            best = (g, sh, n)
+    g, sh, n = best
+    if n < 20:
+        return 0, None
+    # whole glyphs: light pixels touching the shadowed ones
+    from scipy import ndimage
+
+    lab, _ = ndimage.label(light, structure=np.ones((3, 3)))
+    keep = np.unique(lab[sh])
+    keep = keep[keep > 0]
+    return g, np.isin(lab, keep)
+
+
+def _glyphs(font_png: bytes) -> dict:
+    """Bitmaps (cropped to their pixels) of the characters coordinates are written with."""
+    import io
+
+    from PIL import Image
+
+    im = np.asarray(Image.open(io.BytesIO(font_png)).convert("RGBA"))[..., 3] > 0
+    cell = im.shape[0] // 16
+    out = {}
+    for ch in "0123456789-,./:XYZ":
+        r, c = divmod(ord(ch), 16)
+        gph = im[r * cell:(r + 1) * cell, c * cell:(c + 1) * cell]
+        ys, xs = np.nonzero(gph)
+        out[ch] = (int(ys.min()), gph[ys.min():ys.max() + 1, xs.min():xs.max() + 1])
+    return out
+
+
+def read_text(img: np.ndarray, font_png: bytes) -> list[str]:
+    """Lines of HUD text that can be read (digits, signs and XYZ only; other letters
+    are '?')."""
+    from scipy import ndimage
+
+    g, mask = text_scale_and_mask(img)
+    if not g:
+        return []
+    h, w = mask.shape
+    best = None
+    for oy in range(g):          # the font pixel grid's phase: the one that cuts no font pixel
+        for ox in range(g):
+            hh, ww = (h - oy) // g, (w - ox) // g
+            mean = mask[oy:oy + hh * g, ox:ox + ww * g].reshape(hh, g, ww, g).mean(axis=(1, 3))
+            cut = int(((mean > 0) & (mean < 1)).sum())
+            if best is None or cut < best[0]:
+                best = (cut, mean > 0.5)
+    grid = best[1]
+    glyphs = _glyphs(font_png)
+    lab, n = ndimage.label(grid, structure=np.ones((3, 3)))
+    items = []
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        bm = lab[sl] == k
+        ch, top = "?", sl[0].start
+        for c, (off, gb) in glyphs.items():
+            if gb.shape == bm.shape and (gb == bm).all():
+                ch, top = c, sl[0].start - off
+                break
+        items.append((top, sl[1].start, sl[1].stop, ch))
+    lines: dict = {}
+    for top, x0, x1, ch in items:
+        key = next((t for t in lines if abs(t - top) <= 1), top)
+        lines.setdefault(key, []).append((x0, x1, ch))
+    out = []
+    for key in sorted(lines):
+        row = sorted(lines[key])
+        if len(row) < 3:
+            continue
+        s, last = "", None
+        for x0, x1, ch in row:
+            if last is not None and x0 - last >= 3:
+                s += " "
+            s += ch
+            last = x1
+        out.append(s)
+    return out
+
+
+def coordinates(lines: list[str]):
+    """(x, y, z) of the player if a line shows them (F3 "XYZ: x / y / z", minimap
+    "x, y, z" and the like), else None."""
+    import re
+
+    num = r"(-?\d+(?:\.\d+)?)"
+    pat = re.compile(num + r"\s*[,/ ]\s*" + num + r"\s*[,/ ]\s*" + num)
+    for line in lines:
+        for m in pat.finditer(line):
+            x, y, z = (float(v) for v in m.groups())
+            if abs(x) <= 30_000_000 and abs(z) <= 30_000_000 and -64 <= y <= 320:
+                return x, y, z
+    return None

@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "screenshotfinder-solve"
 path = "src/main.rs"
 
+[[bin]]
+name = "screenshotfinder-gpu"
+path = "src/gpu_main.rs"
+
 [dependencies]
 bytemuck = "1.25.2"
 pollster = "1.0.3"

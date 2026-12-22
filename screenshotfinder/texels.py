@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import ndimage
 
+from .gpu import card, drop
 from .parallel import run_parallel
 
 from .variants import equivalence_groups, random_variants, render_face
@@ -237,6 +238,38 @@ class Reader:
         okt &= ~self.covered[yi, xi]
         return lum, rgb, okt
 
+    def read_texels_many(self, Hs: np.ndarray, s0: int, t0: int, n: int, sub: int = 2):
+        """read_texels for many maps (Hs: (k, 3, 3)) at once."""
+        g = (np.arange(n * sub) + 0.5) / sub
+        S, T = np.meshgrid(g + s0, g + t0)
+
+        def apply(S, T):
+            X = Hs[:, 0, 0, None, None] * S + Hs[:, 0, 1, None, None] * T + Hs[:, 0, 2, None, None]
+            Y = Hs[:, 1, 0, None, None] * S + Hs[:, 1, 1, None, None] * T + Hs[:, 1, 2, None, None]
+            W = Hs[:, 2, 0, None, None] * S + Hs[:, 2, 1, None, None] * T + Hs[:, 2, 2, None, None]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return X / W, Y / W, W
+
+        k = len(Hs)
+        X, Y, W = apply(S, T)
+        ok = (W > 0) & (X >= 1) & (Y >= 1) & (X < self.w - 1) & (Y < self.h - 1)
+        Xc, Yc = np.where(ok, X, 1), np.where(ok, Y, 1)
+        lum = _sample(self.lum, Xc, Yc).reshape(k, n, sub, n, sub).mean(axis=(2, 4))
+        rgb = np.stack([_sample(self.img[..., c], Xc, Yc) for c in range(3)], -1)
+        rgb = rgb.reshape(k, n, sub, n, sub, 3).mean(axis=(2, 4))
+        okt = ok.reshape(k, n, sub, n, sub).all(axis=(2, 4))
+        c = np.arange(n) + 0.5
+        Sc, Tc = np.meshgrid(c + s0, c + t0)
+        cx, cy, _ = apply(Sc, Tc)
+        ux, uy, _ = apply(Sc + 1, Tc)
+        vx, vy, _ = apply(Sc, Tc + 1)
+        size = np.minimum(np.hypot(ux - cx, uy - cy), np.hypot(vx - cx, vy - cy))
+        okt &= size >= self.min_px
+        xi = np.clip(np.nan_to_num(cx), 0, self.w - 1).astype(int)
+        yi = np.clip(np.nan_to_num(cy), 0, self.h - 1).astype(int)
+        okt &= ~self.covered[yi, xi]
+        return lum, rgb, okt
+
     def read_block(self, H: np.ndarray, i: int, j: int, sub: int = 2):
         return self.read_texels(H, 16 * i, 16 * j, 16, sub)
 
@@ -333,14 +366,10 @@ class Reader:
         """Finds the block top at height `top` under pixel (cx, cy): which rotation
         it shows and exactly where its borders are (within `reach` texels of where
         the camera guess puts them)."""
-        f, r, u = cam.basis()
-        ray = f + (cx - cam.width / 2) / cam.focal * r - (cy - cam.height / 2) / cam.focal * u
-        if ray[1] >= -1e-6 or top >= cam.y:
+        start = self._seed_start(cam, top, cx, cy)
+        if start is None:
             return None
-        k = (top - cam.y) / ray[1]
-        x, z = cam.x + k * ray[0], cam.z + k * ray[2]
-        bx, bz = int(np.floor(x)), int(np.floor(z))
-        H0 = plane_homography(cam, top, bx, bz)
+        bx, bz, H0 = start
         found = self._window_search(H0, reach, self._turn(0), min_score, min_margin)
         if found is None:
             return None
@@ -348,6 +377,59 @@ class Reader:
         surf = Surface(top, bx, bz, _shift(H0, ds, dt))
         surf.blocks[(0, 0)] = bl
         return surf
+
+    def _seed_start(self, cam, top: int, cx: float, cy: float):
+        """The block (bx, bz) the camera puts under pixel (cx, cy) at height `top`,
+        and its texel-to-pixel map."""
+        f, r, u = cam.basis()
+        ray = f + (cx - cam.width / 2) / cam.focal * r - (cy - cam.height / 2) / cam.focal * u
+        if ray[1] >= -1e-6 or top >= cam.y:
+            return None
+        k = (top - cam.y) / ray[1]
+        x, z = cam.x + k * ray[0], cam.z + k * ray[2]
+        bx, bz = int(np.floor(x)), int(np.floor(z))
+        return bx, bz, plane_homography(cam, top, bx, bz)
+
+    def seeds_on_card(self, gpu, cam, top: int, spots, reach: int = 6, min_score: float = 0.7,
+                      min_margin: float = 0.1):
+        """seed() for many spots at once, the texel comparison done on the graphics
+        card. Returns {spot: Surface or None}."""
+        rows = self._turn(0)
+        n, side = 16 + 2 * reach, 2 * reach + 1
+        starts = [(sp, st) for sp in spots if (st := self._seed_start(cam, top, *sp)) is not None]
+        out = {sp: None for sp in spots}
+        if not starts:
+            return out
+        if getattr(gpu, "image_of", None) is not self:
+            gpu.set_image(self.img, self.lum)
+            gpu.image_of = self
+        used = sorted({self.rows[r][0] for r in rows})
+        pats = np.zeros((max(used) + 1, 4), np.float32)
+        for p in used:
+            pats[p] = (1.0 if self.pats[p].tinted else 0.0, *self.pats[p].chroma)
+        ids = np.array([min(j for j in range(len(rows)) if self.same[rows[i]][rows[j]]) for i in range(len(rows))])
+        info = np.stack([np.array([self.rows[r][0] for r in rows]), ids], 1)
+        res = gpu.windows(np.array([st[2] for _, st in starts]).reshape(-1, 9), self.covered, self.table[rows],
+                          info, pats, n, side, -reach, -reach, self.min_px, 160)
+        shifts = [(ds, dt) for dt in range(-reach, reach + 1) for ds in range(-reach, reach + 1)]
+        for (sp, (bx, bz, H0)), w in zip(starts, res):
+            valid = w[:, 0] > -1.5
+            if not valid.any():
+                continue
+            best = np.where(valid, w[:, 0], -np.inf)
+            wi = int(np.argmax(best))
+            score = float(w[wi, 0])
+            margin = score - float(w[wi, 2]) if w[wi, 2] > -1e29 else 1.0
+            others = np.delete(best, wi)
+            others = others[np.isfinite(others)]
+            if score < min_score or margin < min_margin or (others.size and score - others.max() < min_margin / 2):
+                continue
+            p, g, _ = self.rows[rows[int(w[wi, 1])]]
+            ds, dt = shifts[wi]
+            surf = Surface(top, bx, bz, _shift(H0, ds, dt))
+            surf.blocks[(0, 0)] = Block(p, g, score, margin, int(w[wi, 3]))
+            out[sp] = surf
+        return out
 
     def _window_search(self, H0, reach: int, rows: list, min_score: float, min_margin: float):
         """Reads the texels around H0's texel (0, 0) once; every way a block's 16 x 16
@@ -504,7 +586,15 @@ class Reader:
             spots = [(cx, cy) for cy in range(self.h - step // 2, 0, -step)   # near ground first
                      for cx in range(step // 2, self.w, step) if not self.covered[cy, cx]]
             # The seeds don't depend on each other: look for them on every core at once.
-            seeds = dict(zip(spots, run_parallel(lambda s: self.seed(cam, top, *s), spots)))
+            seeds = None
+            gpu = card() if len(self.pats) <= 32 else None
+            if gpu is not None:
+                try:
+                    seeds = self.seeds_on_card(gpu, cam, top, spots)
+                except Exception:       # a card that fails once isn't asked again
+                    drop()
+            if seeds is None:
+                seeds = dict(zip(spots, run_parallel(lambda s: self.seed(cam, top, *s), spots)))
             for cx, cy in spots:
                 if len(out) >= max_surfaces:
                     return out

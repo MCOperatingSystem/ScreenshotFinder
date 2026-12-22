@@ -4,6 +4,8 @@ set -euo pipefail
 dest=$1
 solver=$2
 install -Dm755 "$solver" "$dest/usr/lib/screenshotfinder/screenshotfinder-solve"
+# The graphics card helper is built next to the solver.
+install -Dm755 "$(dirname -- "$solver")/screenshotfinder-gpu" "$dest/usr/lib/screenshotfinder/screenshotfinder-gpu"
 for f in screenshotfinder/*.py; do
     install -Dm644 "$f" "$dest/usr/lib/screenshotfinder/$f"
 done

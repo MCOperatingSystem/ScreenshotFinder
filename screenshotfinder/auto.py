@@ -187,6 +187,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
     # First the colours alone: one-texel spots of grass and stone, the texels around
     # them looked up in the remembered rotations, block by block. The camera (with
     # its FOV) is worked out afterwards from the blocks found.
+    from .gpu import card
+
+    gpu = card()
+    say = f"Using the graphics card: {gpu.name}" if gpu else "No usable graphics card found: using the processor only"
+    progress(say)
+    note(say)
     progress("Finding grass and stone blocks from their colours")
     surfaces = read_without_camera(img, assets, pats=pats, progress=progress, hidden=hud)
     if rec:

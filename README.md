@@ -26,7 +26,9 @@ does it, but without clicking every block by hand.
    * plant offsets only depend on the low 28 bits of x and z, so they are
      solved for the *whole* 60 million block wide world at once by lifting the
      answer bit by bit. About 7 plants with clear offsets are enough for one
-     answer worldwide.
+     answer worldwide. The first lifting step runs on the graphics card when
+     there is one (Vulkan on AMD, Intel and Nvidia, through wgpu) and on the
+     processor otherwise. `SCREENSHOTFINDER_NO_GPU=1` turns the card off.
 
 The formulas were checked against the decompiled 26.4 client and are tested
 against values produced by running the game's own classes
@@ -121,7 +123,8 @@ How `find` gets there:
    picture;
 5. the offset of every flower standing on that ground, by drawing each plant
    model at all 16 x 16 offsets and keeping the ones that match;
-6. the solver, once for each of the four yaws that look alike.
+6. the solver, once for each of the four yaws that look alike (it stops after
+   the first one that gives a single sure place).
 
 `rebuild` does steps 3 to 4 from a hand-written scene file:
 

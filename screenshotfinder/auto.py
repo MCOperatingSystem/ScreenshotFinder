@@ -319,6 +319,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                 progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
                 jobs.append((tag, where, rb.textures, offsets, box, fit, o))
                 search(algo, jobs[-1])
+                if len(out.candidates) == 1 and out.candidates[0].clues >= 40 and \
+                        out.candidates[0].expected_false_matches < 1e-3:
+                    # One place for 40+ blocks: the other three turns can't do better
+                    # (each search can take minutes).
+                    note(f"{tag}: one place fits {out.candidates[0].clues} blocks; the other turns are not searched")
+                    break
             if out.candidates:
                 break
         if not out.candidates:

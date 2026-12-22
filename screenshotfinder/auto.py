@@ -174,6 +174,8 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         offs = offsets if use_plants else []
         res = solve(picker, textures, offs, box, max_misses=misses)
         extra = f", up to {misses} not fitting" if misses else ""
+        if "graphics card" in res.get("log", ""):
+            note(f"{tag}: {res['log'].splitlines()[-1].removeprefix('screenshotfinder-solve: ')}")
         note(f"{tag}: searched {where} ({picker}) with {len(textures)} blocks{extra} and {len(offs)} plants: "
              f"{len(res['hits'])} matches (expected by chance {res['expected_false_matches']:.3g})")
         for hit in res["hits"]:
@@ -318,7 +320,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                 where = "the whole world" if box["x_max"] - box["x_min"] > 1_000_000 else "the search box"
                 progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
                 jobs.append((tag, where, rb.textures, offsets, box, fit, o))
+                before = len(out.candidates)
                 search(algo, jobs[-1])
+                if len(out.candidates) == before and offsets and where == "the search box":
+                    # A misjudged plant offset rules the right place out; in a box the
+                    # blocks alone are quick to search, so try that before the next turn.
+                    search(algo, jobs[-1], use_plants=False)
                 if len(out.candidates) == 1 and out.candidates[0].clues >= 40 and \
                         out.candidates[0].expected_false_matches < 1e-3:
                     # One place for 40+ blocks: the other three turns can't do better

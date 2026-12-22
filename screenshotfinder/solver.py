@@ -32,7 +32,9 @@ def solve(algo: str, textures: list[dict], offsets: list[dict], region: dict | N
     r = subprocess.run([solver_path()], input=json.dumps(query), capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip())
-    return json.loads(r.stdout)
+    res = json.loads(r.stdout)
+    res["log"] = r.stderr.strip()
+    return res
 
 
 def algo_for_version(v: str) -> str:

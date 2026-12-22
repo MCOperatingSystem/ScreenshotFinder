@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import ndimage
 
+from .parallel import run_parallel
+
 from .variants import equivalence_groups, random_variants, render_face
 
 # The blocks read this way: grass block tops and stone.
@@ -499,27 +501,30 @@ class Reader:
         for top in sorted(set(tops), reverse=True):
             if top >= cam.y:
                 continue
-            for cy in range(self.h - step // 2, 0, -step):   # near ground first
-                for cx in range(step // 2, self.w, step):
-                    if len(out) >= max_surfaces:
-                        return out
-                    if self.covered[cy, cx]:
-                        continue
-                    surf = self.seed(cam, top, cx, cy)
-                    if surf is None:
-                        continue
-                    self.refine(surf)
-                    bl = self.classify(surf.H, 0, 0)
-                    if bl is None or bl.score < 0.7:
-                        continue
-                    surf.blocks[(0, 0)] = bl
-                    self.grow(surf)
-                    if len(surf.blocks) < min_blocks:
-                        continue
-                    self.grow_small(surf)
-                    self.mark(surf)
-                    out.append(surf)
-                    progress(f"Read {sum(len(s.blocks) for s in out)} block tops texel by texel")
+            spots = [(cx, cy) for cy in range(self.h - step // 2, 0, -step)   # near ground first
+                     for cx in range(step // 2, self.w, step) if not self.covered[cy, cx]]
+            # The seeds don't depend on each other: look for them on every core at once.
+            seeds = dict(zip(spots, run_parallel(lambda s: self.seed(cam, top, *s), spots)))
+            for cx, cy in spots:
+                if len(out) >= max_surfaces:
+                    return out
+                if self.covered[cy, cx]:
+                    continue
+                surf = seeds[(cx, cy)]
+                if surf is None:
+                    continue
+                self.refine(surf)
+                bl = self.classify(surf.H, 0, 0)
+                if bl is None or bl.score < 0.7:
+                    continue
+                surf.blocks[(0, 0)] = bl
+                self.grow(surf)
+                if len(surf.blocks) < min_blocks:
+                    continue
+                self.grow_small(surf)
+                self.mark(surf)
+                out.append(surf)
+                progress(f"Read {sum(len(s.blocks) for s in out)} block tops texel by texel")
         return out
 
 

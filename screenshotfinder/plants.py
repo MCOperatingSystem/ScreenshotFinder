@@ -13,6 +13,7 @@ import numpy as np
 from .assets import Assets
 from .geometry import Camera
 from .models import model_quads, render_quads
+from .parallel import run_parallel
 from .offsets import OFFSET_BLOCKS, horizontal, vertical
 from .variants import DEFAULT_TINT
 
@@ -116,18 +117,18 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
     # Plants stand inside ground areas: keep cells next to recognised ground.
     cells = {c for c in cells if sum((c[0] + dx, c[1] - 1, c[2] + dz) in ground
                                      for dx, dz in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))) >= 1}
-    for pos in sorted(cells):
+    def one(pos):
         corners = np.array([[pos[0] + a, pos[1] + b, pos[2] + c] for a in (-0.25, 1.25) for b in (0, 1) for c in (-0.25, 1.25)])
         px, depth = cam.project(corners)
         if (depth <= 0.2).any():
-            continue
+            return None
         x0, y0 = np.floor(px.min(axis=0)).astype(int)
         x1, y1 = np.ceil(px.max(axis=0)).astype(int)
         if min(x1 - x0, y1 - y0) < min_size:
-            continue
+            return None
         x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, cam.width), min(y1, cam.height)
         if min(x1 - x0, y1 - y0) < min_size / 2:
-            continue
+            return None
         if library is not None:
             # A clean, fully matching top face below means nothing stands on it.
             from .classify import rectify
@@ -136,7 +137,7 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
             c = face_corners_image(cam, (pos[0], pos[1] - 1, pos[2]), "up")
             if c is not None and (c >= 0).all() and (c[:, 0] < cam.width).all() and (c[:, 1] < cam.height).all():
                 if library.best(rectify(img, c, supersample=2))[1] >= 0.93:
-                    continue
+                    return None
         # Big (close) cells are compared at a lower resolution: same answer, far less work.
         k = 1
         while max(x1 - x0, y1 - y0) / k > 120 and k < 8:
@@ -152,7 +153,7 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
                               for a, b in ((4, 4), (4, 11), (11, 4), (11, 11))), block))
         quick.sort(reverse=True)
         if quick[0][0] < 0.4:
-            continue
+            return None
         coarse = [(a, b) for a in (2, 7, 12) for b in (2, 7, 12)]
         best = (-1.0, None)
         for _, block in quick[:5]:
@@ -162,7 +163,7 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
             if sc > best[0]:
                 best = (sc, block)
         if best[0] < accept - 0.15:
-            continue
+            return None
         block = best[1]
         model, has_y = models[block], OFFSET_BLOCKS[block][0]
 
@@ -190,24 +191,25 @@ def measure(img: np.ndarray, cam: Camera, ground: dict, assets: Assets, min_size
         # ground (grass under a grass-tinted fern) fits almost anywhere.
         seen = grid[grid > -1]
         if seen.size < 128:
-            continue
+            return None
         contrast = top - float(np.median(seen))
         if top < accept or contrast < min_contrast:
-            continue
+            return None
         if bg is not None:
             gain = _beats_ground(img, bg, known, assets, cam, model, pos, _off(block, *np.unravel_index(int(grid.argmax()), grid.shape), c0))
             # Plants tinted like the grass they stand on need proof that they are there at all.
             if gain is not None and gain < 0.02:
-                continue
+                return None
             if gain is None and OFFSET_BLOCKS[block][0]:
-                continue
+                return None
         ok = np.argwhere(grid >= top - tolerance)
         a0, b0 = np.unravel_index(int(grid.argmax()), grid.shape)
         # Keep only the connected neighbourhood of the best offset.
         ok = [(a, b) for a, b in ok if abs(a - a0) <= 1 and abs(b - b0) <= 1]
-        clues.append({"dx": pos[0], "dy": pos[1], "dz": pos[2], "x": sorted({int(a) for a, _ in ok}),
-                      "y": ys, "z": sorted({int(b) for _, b in ok}), "label": block, "score": float(top), "contrast": contrast})
-    return clues
+        return {"dx": pos[0], "dy": pos[1], "dz": pos[2], "x": sorted({int(a) for a, _ in ok}),
+                      "y": ys, "z": sorted({int(b) for _, b in ok}), "label": block, "score": float(top), "contrast": contrast}
+
+    return [c for c in run_parallel(one, sorted(cells)) if c is not None]
 
 
 def _beats_ground(img, bg, known, assets, cam, model, pos, off):

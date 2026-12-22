@@ -82,8 +82,19 @@ class Assets:
     """Blockstates, models and textures from one client jar."""
 
     def __init__(self, jar_path: str):
-        self.zip = zipfile.ZipFile(jar_path)
-        self._names = set(self.zip.namelist())
+        self.jar_path = jar_path
+        self._zip = zipfile.ZipFile(jar_path)
+        self._pid = os.getpid()
+        self._names = set(self._zip.namelist())
+
+    @property
+    def zip(self) -> zipfile.ZipFile:
+        # Worker processes (forked to use every core) get their own handle: a
+        # shared one would have its read position moved under it.
+        if self._pid != os.getpid():
+            self._zip = zipfile.ZipFile(self.jar_path)
+            self._pid = os.getpid()
+        return self._zip
 
     def _json(self, path: str):
         return json.loads(self.zip.read(path))

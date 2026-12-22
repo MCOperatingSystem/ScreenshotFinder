@@ -17,7 +17,17 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$root"
 
-(cd core && cargo build --release)
+# wgpu (graphics card search) needs Rust 1.87 or newer; Debian 13 ships 1.85. An older
+# toolchain gets a private, temporary one from rustup for this build only.
+need=1.87
+have=$(rustc --version 2>/dev/null | awk '{print $2}' || true)
+if [[ -z $have || $(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n1) != "$need" ]]; then
+    echo "Rust ${have:-missing} is older than $need: using a temporary rustup toolchain"
+    export RUSTUP_HOME=$work/rustup CARGO_HOME=$work/cargo
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path --default-toolchain stable
+    export PATH=$CARGO_HOME/bin:$PATH
+fi
+(cd core && cargo build --release --locked)
 packaging/install.sh "$work/pkgroot" core/target/release/screenshotfinder-solve
 
 # nfpm makes the package (the same pinned version as CI), checked against its release checksums.

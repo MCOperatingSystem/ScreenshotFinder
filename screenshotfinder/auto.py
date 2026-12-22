@@ -319,6 +319,12 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                 progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
                 jobs.append((tag, where, rb.textures, offsets, box, fit, o))
                 search(algo, jobs[-1])
+                if len(out.candidates) == 1 and out.candidates[0].clues >= 40 and \
+                        out.candidates[0].expected_false_matches < 1e-3:
+                    # One place for 40+ blocks: the other three turns can't do better
+                    # (each search can take minutes).
+                    note(f"{tag}: one place fits {out.candidates[0].clues} blocks; the other turns are not searched")
+                    break
             if out.candidates:
                 break
         if not out.candidates:
@@ -366,7 +372,16 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                      os.path.join(debug_dir, "covered") if debug_dir else None, more_hud=True)
         again.notes = out.notes + again.notes
         return again
-    if seen is not None and out.candidates:
+    if seen is not None and not out.candidates:
+        # The blocks couldn't confirm it, but the screen says where this is.
+        x, y, z = seen
+        bx = x + 0.5 if float(x).is_integer() else x      # block coordinates: the middle of the block
+        bz = z + 0.5 if float(z).is_integer() else z
+        out.candidates.append(Candidate((bx, y + 1.62, bz), cam0.yaw if cam0 else 0.0, cam0.pitch if cam0 else 0.0,
+                                        cam0.fov if cam0 else 70.0, float("nan"), 0, tag="screen"))
+        note("no place found from the blocks; the coordinates shown on screen are given instead (NOT checked "
+             "against the blocks)")
+    if seen is not None and out.candidates and out.candidates[0].tag != "screen":
         c = out.candidates[0]
         d = max(abs(c.eye[0] - seen[0]), abs(c.eye[2] - seen[2]))
         note(f"the blocks {'confirm' if d <= 2 else 'do NOT confirm'} the coordinates on screen "

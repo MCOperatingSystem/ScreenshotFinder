@@ -5,6 +5,7 @@
 //! 28 bits of x and z, which lets us lift the solution bit by bit and search
 //! the whole 60 million block wide world in one go.
 
+use crate::gpu;
 use crate::rng::{self, Algo};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -355,6 +356,45 @@ fn lift_search(q: &Query, tex: &[Tex], offs: &[Off]) -> (Vec<Hit>, bool) {
     let out = Mutex::new(Vec::new());
     let r = q.region;
 
+    if let Some(g) = gpu_get() {
+        let rc: Vec<gpu::RestClue> = rest.iter().map(|o| gpu::RestClue { dx: o.dx, dz: o.dz, mx: o.mx }).collect();
+        // Pairs per x expected to survive the first step; batches sized to fit the buffer.
+        let per_x = good_low.len() as f64 * rest.iter().map(|o| frac(o.mx)).product::<f64>();
+        let cap: u32 = 1 << 22;
+        // At most ~2^28 checks per dispatch, so no driver thinks the card hung.
+        let by_work = ((1u64 << 28) / good_low.len().max(1) as u64).max(1) as u32;
+        let batch = ((cap as f64 / 4.0 / per_x.max(1e-9)) as u32).clamp(1, 4096).min(by_work);
+        let st = g.stage1(&good_low, pivot.dx, pivot.dz, binv, &rc, cap);
+        let mut xr0 = 0u32;
+        while xr0 < (1 << 20) && !stop.load(Ordering::Relaxed) {
+            let count = batch.min((1 << 20) - xr0);
+            let pairs: Vec<(i64, i64)> = match st.run(xr0, count) {
+                Some(v) => v.into_iter().map(|(x, l)| (x as i64, l as i64)).collect(),
+                None => (xr0 as i64..(xr0 + count) as i64).flat_map(|xr| stage1_cpu(xr, &good_low, &pivot, &rest, binv)).collect(),
+            };
+            let hits: Vec<Hit> = pairs
+                .par_iter()
+                .flat_map_iter(|&(xr, l0)| {
+                    let px = lpart_x(xr + pivot.dx as i64);
+                    let z0 = ((l0 ^ px).wrapping_mul(binv)) & M20;
+                    let zr = (z0 - pivot.dz as i64) & M20;
+                    let mut local = Vec::new();
+                    extend(q, tex, &pivot, &rest, binv, xr, zr, l0, r, &mut local);
+                    local
+                })
+                .collect();
+            if !hits.is_empty() {
+                let n = found.fetch_add(hits.len(), Ordering::Relaxed) + hits.len();
+                out.lock().unwrap().extend(hits);
+                if n >= q.limit {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+            xr0 += count;
+        }
+        return finish(out.into_inner().unwrap(), q.limit);
+    }
+
     (0..(1i64 << 20)).into_par_iter().for_each(|xr| {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -387,6 +427,35 @@ fn lift_search(q: &Query, tex: &[Tex], offs: &[Off]) -> (Vec<Hit>, bool) {
         }
     });
     finish(out.into_inner().unwrap(), q.limit)
+}
+
+/// The first step for one x (mod 2^20) on the processor: (x, low seed half)
+/// pairs whose plants' x nibbles all fit. Same as the graphics card's.
+fn stage1_cpu(xr: i64, good_low: &[i64], pivot: &Off, rest: &[Off], binv: i64) -> Vec<(i64, i64)> {
+    let px = lpart_x(xr + pivot.dx as i64);
+    good_low
+        .iter()
+        .filter(|&&l0| {
+            let z0 = ((l0 ^ px).wrapping_mul(binv)) & M20;
+            let zr = (z0 - pivot.dz as i64) & M20;
+            rest.iter().all(|o| {
+                o.mx == 0xFFFF || {
+                    let l = rng::coord_l((xr + o.dx as i64) as i32, 0, (zr + o.dz as i64) as i32);
+                    o.mx & (1 << ((rng::mix(l) >> 16) & 15)) != 0
+                }
+            })
+        })
+        .map(|&l0| (xr, l0))
+        .collect()
+}
+
+fn gpu_get() -> Option<&'static gpu::Gpu> {
+    let g = gpu::get();
+    if let Some(g) = g {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("screenshotfinder-solve: using the graphics card {}", g.name));
+    }
+    g
 }
 
 /// Lifts a (x, z) mod 2^20 survivor to mod 2^28 using the y and z nibbles.
@@ -503,6 +572,32 @@ mod tests {
         q.max_misses = 1;
         let o = run(&q).unwrap();
         assert!(o.hits.contains(&Hit { x, y, z, misses: 1 }), "{:?}", o.hits);
+    }
+
+    #[test]
+    fn graphics_card_matches_processor() {
+        let Some(g) = gpu::get() else {
+            eprintln!("no graphics card here, skipped");
+            return;
+        };
+        eprintln!("card: {}", g.name);
+        let (x, z) = (-1_234_567, 7_654_321);
+        let clues = plant_clues(x, z, &[(0, 0), (1, 0), (0, 2), (3, 1)]);
+        let offs: Vec<Off> = clues.iter().map(|o| Off { dx: o.dx, dz: o.dz, mx: mask_of(&o.x), my: mask_of(&o.y), mz: mask_of(&o.z) }).collect();
+        let (pivot, rest) = (offs[0], offs[1..].to_vec());
+        let binv = inv_odd(B);
+        let good_low: Vec<i64> = (0..(1i64 << 20)).filter(|l| pivot.mx & (1 << ((rng::mix(*l) >> 16) & 15)) != 0).collect();
+        let rc: Vec<gpu::RestClue> = rest.iter().map(|o| gpu::RestClue { dx: o.dx, dz: o.dz, mx: o.mx }).collect();
+        let st = g.stage1(&good_low, pivot.dx, pivot.dz, binv, &rc, 1 << 20);
+        let xr_true = (x as i64) & M20;
+        for xr0 in [0u32, 777_000, xr_true as u32 - 3] {
+            let mut a: Vec<(i64, i64)> = st.run(xr0, 8).unwrap().into_iter().map(|(x, l)| (x as i64, l as i64)).collect();
+            let mut b: Vec<(i64, i64)> = (xr0 as i64..xr0 as i64 + 8).flat_map(|xr| stage1_cpu(xr, &good_low, &pivot, &rest, binv)).collect();
+            a.sort();
+            b.sort();
+            assert!(!b.is_empty());
+            assert_eq!(a, b);
+        }
     }
 
     #[test]

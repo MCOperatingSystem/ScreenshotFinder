@@ -14,8 +14,8 @@ contents:
     type: tree
 overrides:
   deb:
-    depends: [python3, python3-numpy, python3-pil, python3-scipy, python3-pyqt6]
+    depends: [python3, python3-numpy, python3-pil, python3-scipy, python3-pyqt6, libvulkan1]
   rpm:
-    depends: [python3, python3-numpy, python3-pillow, python3-scipy, python3-pyqt6]
+    depends: [python3, python3-numpy, python3-pillow, python3-scipy, python3-pyqt6, vulkan-loader]
   archlinux:
-    depends: [python, python-numpy, python-pillow, python-scipy, python-pyqt6]
+    depends: [python, python-numpy, python-pillow, python-scipy, python-pyqt6, vulkan-icd-loader]

@@ -18,33 +18,37 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-latest
+            runner: ubuntu-22.04
             nfpm: x86_64
             deb: amd64
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
             nfpm: arm64
             deb: arm64
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal --target ${{ matrix.arch }}-unknown-linux-musl
-          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup toolchain install stable --profile minimal
 
       - name: Solver tests
         working-directory: core
         run: cargo test --release
 
-      - name: Solver binary (static, runs on any distro)
+      # Built against glibc 2.35 (Ubuntu 22.04) so it runs on Debian 12 and newer. Not a
+      # static musl binary: it has to load the system's Vulkan library for the graphics card.
+      - name: Solver binary
         working-directory: core
-        run: cargo build --release --target ${{ matrix.arch }}-unknown-linux-musl
+        run: cargo build --release
 
       - name: Python tests
         run: |
           python3 -m pip install --quiet numpy pillow scipy pytest
-          SCREENSHOTFINDER_SOLVER=core/target/${{ matrix.arch }}-unknown-linux-musl/release/screenshotfinder-solve \
+          SCREENSHOTFINDER_SOLVER=core/target/release/screenshotfinder-solve \
             python3 -m pytest -q tests
 
       - name: Packages
@@ -55,7 +59,7 @@ jobs:
             version=0.0.$GITHUB_RUN_NUMBER
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          packaging/install.sh pkgroot core/target/${{ matrix.arch }}-unknown-linux-musl/release/screenshotfinder-solve
+          packaging/install.sh pkgroot core/target/release/screenshotfinder-solve
           curl -sSL -o nfpm.tgz https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_${{ matrix.nfpm }}.tar.gz
           tar xzf nfpm.tgz nfpm
           mkdir -p out

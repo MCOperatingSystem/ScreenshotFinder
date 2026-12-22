@@ -36,6 +36,25 @@ VERSIONS = ["latest", "26.4", "1.21.11", "1.21.4", "1.21.1", "1.20.6", "1.20.1",
             "1.17.1", "1.16.5", "1.12.2", "1.8.9"]
 
 
+def open_outside(path):
+    """Opens a folder in the file manager as its own app. Opened the plain way,
+    the file manager (and its thumbnail makers) would be counted as part of
+    ScreenshotFinder in the system monitor, which then shows ScreenshotFinder
+    busy long after the search is done."""
+    import shutil
+    import subprocess
+
+    if shutil.which("systemd-run") and shutil.which("xdg-open"):
+        try:
+            subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--slice=app.slice",
+                              "xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            return
+        except OSError:
+            pass
+    QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
 class Worker(QObject):
     progress = pyqtSignal(str)
     done = pyqtSignal(object)
@@ -212,7 +231,7 @@ class Window(QMainWindow):
         self.find_btn.setEnabled(True)
         if self.debug_dir and os.path.isdir(self.debug_dir):
             self.log.appendPlainText(f"Verify view saved in {self.debug_dir}")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self.debug_dir))
+            open_outside(self.debug_dir)
 
     def finished(self, res):
         self._stop()

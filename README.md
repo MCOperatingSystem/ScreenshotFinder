@@ -75,10 +75,12 @@ screenshotfinder solve query.json
 
 `find` needs nothing but the picture. It prints a `/tp` command for every
 place that fits (normally exactly one), plus how many false matches to expect
-by chance. With 5 or more flowers (or other offset plants) close to the
-camera it searches the whole world; otherwise texture variants alone can only
-be searched in a box (`--range` blocks around `--center`, default 2000 around
-0,0; about 15 s per million columns over the full height on 4 cores).
+by chance. Block rotations are searched first, in a box: the coordinates on
+screen (F3 or a minimap) when it can read them, else `--range` blocks around
+`--center` (default 2000 around 0,0). Rotations alone can't be searched over
+the whole world (far too many places). Only when nothing in the box fits does
+it measure plant offsets: with 5 or more flowers (or other offset plants)
+close to the camera it then searches the whole world.
 
 Screenshots of a Discord screenshare work: the game picture is cut out of
 Discord's window (black bars too), the HUD (hotbar, hearts, crosshair, chat) is
@@ -121,10 +123,12 @@ How `find` gets there:
    every variant of every random-variant block (also gives the block types);
 4. a check by drawing the rebuilt blocks again and comparing them with the
    picture;
-5. the offset of every flower standing on that ground, by drawing each plant
-   model at all 16 x 16 offsets and keeping the ones that match;
-6. the solver, once for each of the four yaws that look alike (it stops after
-   the first one that gives a single sure place).
+5. the solver with the block rotations in the search box, once for each of
+   the four yaws that look alike (it stops after the first one that gives a
+   single sure place);
+6. only when that finds nothing and no area was given: the offset of every
+   flower standing on that ground (each plant model drawn at all 16 x 16
+   offsets), then the whole-world search.
 
 `rebuild` does steps 3 to 4 from a hand-written scene file:
 

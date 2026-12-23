@@ -168,6 +168,7 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
         return [(f"surface {p.height:.2f} below the eye", p, ang) for p in planes[:3]]
 
     jobs = []
+    later = []      # (tag, fit, rebuild, origin) to try with plants once no turn fits
 
     def search(picker, job, use_plants=True, misses=0):
         tag, where, textures, offsets, box, fit, o = job
@@ -307,31 +308,18 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     continue
                 out.maps[tag] = block_map(fit.camera, rb, assets)
                 o = rb.origin
-                offsets = []
-                if plants:
-                    progress(f"Measuring plant offsets (yaw {fit.camera.yaw:.1f})")
-                    found = measure(img, fit.camera, fit.blocks, assets, library=lib)
-                    for c in found:
-                        offsets.append({"dx": c["dx"] - o[0], "dz": c["dz"] - o[2], "x": c["x"], "y": c["y"], "z": c["z"],
-                                        "label": c["label"]})
-                if rec:
-                    rec.rebuild(fit.camera, rb, found if plants else [], assets, tag)
-                box = region
-                if box is None:
-                    if len(offsets) >= 5:
-                        box = dict(WORLD, y_min=y_range[0], y_max=y_range[1])
-                    else:
-                        box = {"x_min": -DEFAULT_BOX, "x_max": DEFAULT_BOX, "y_min": y_range[0], "y_max": y_range[1],
-                               "z_min": -DEFAULT_BOX, "z_max": DEFAULT_BOX}
-                where = "the whole world" if box["x_max"] - box["x_min"] > 1_000_000 else "the search box"
-                progress(f"Searching {where} ({len(rb.textures)} blocks, {len(offsets)} plants, yaw {fit.camera.yaw:.1f})")
-                jobs.append((tag, where, rb.textures, offsets, box, fit, o))
+                # Block rotations first: quick and reliable, but they need a search area
+                # (the area given, the coordinates on screen, or DEFAULT_BOX around 0, 0).
+                box = region or {"x_min": -DEFAULT_BOX, "x_max": DEFAULT_BOX, "y_min": y_range[0],
+                                 "y_max": y_range[1], "z_min": -DEFAULT_BOX, "z_max": DEFAULT_BOX}
+                progress(f"Searching the search box ({len(rb.textures)} blocks, yaw {fit.camera.yaw:.1f})")
+                jobs.append((tag, "the search box", rb.textures, [], box, fit, o))
                 before = len(out.candidates)
                 search(algo, jobs[-1])
-                if len(out.candidates) == before and offsets and where == "the search box":
-                    # A misjudged plant offset rules the right place out; in a box the
-                    # blocks alone are quick to search, so try that before the next turn.
-                    search(algo, jobs[-1], use_plants=False)
+                if len(out.candidates) == before and plants and region is None:
+                    later.append((tag, fit, rb, o))     # plants only once every turn failed
+                if rec:
+                    rec.rebuild(fit.camera, rb, [], assets, tag)
                 if len(out.candidates) == 1 and out.candidates[0].clues >= 40 and \
                         out.candidates[0].expected_false_matches < 1e-3:
                     # One place for 40+ blocks: the other three turns can't do better
@@ -340,12 +328,27 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
                     break
             if out.candidates:
                 break
-        if not out.candidates:
-            # A misjudged plant offset rules the right place out: before reading the
-            # picture again another way, search again with the blocks alone.
-            for job in jobs:
-                if job[3] and not out.candidates:
-                    search(algo, job, use_plants=False)
+        for tag, fit, rb, o in later:
+            if out.candidates:
+                break
+            # Nothing in the box on any turn: only plant offsets can search the whole
+            # world (block rotations alone can't). Slower and less sure, so only now.
+            progress(f"Measuring plant offsets (yaw {fit.camera.yaw:.1f})")
+            found = measure(img, fit.camera, fit.blocks, assets, library=lib)
+            offsets = [{"dx": c["dx"] - o[0], "dz": c["dz"] - o[2], "x": c["x"], "y": c["y"], "z": c["z"],
+                        "label": c["label"]} for c in found]
+            if rec:
+                rec.rebuild(fit.camera, rb, found, assets, tag)
+            if len(offsets) >= 5:
+                world = dict(WORLD, y_min=y_range[0], y_max=y_range[1])
+                progress(f"Searching the whole world ({len(rb.textures)} blocks, {len(offsets)} plants, "
+                         f"yaw {fit.camera.yaw:.1f})")
+                jobs.append((tag, "the whole world", rb.textures, offsets, world, fit, o))
+                search(algo, jobs[-1])
+            else:
+                note(f"{tag}: nothing within {DEFAULT_BOX} blocks of 0, 0, and only {len(offsets)} plants "
+                     "measured (5 needed to search the whole world)")
+        later = []
         if out.candidates or tried_edges:
             break
         stages = None
@@ -361,8 +364,8 @@ def find(img, assets: Assets, algo: str, region: dict | None = None, fov: float 
             for job in jobs:
                 if out.candidates:
                     break
-                if job[3]:
-                    search(picker, job, use_plants=False)
+                if job[1] == "the whole world":
+                    continue        # without plants the world is too big to search
                 k = max([m for m in range(1, 4) if chance_matches(job[2], job[4], m) <= 0.5], default=0)
                 if k and not out.candidates:
                     search(picker, job, use_plants=False, misses=k)

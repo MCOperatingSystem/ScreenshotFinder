@@ -99,3 +99,25 @@ def test_find_reads_several_heights():
     x, y, z = res.candidates[0].eye
     assert abs(x - (cam.x + world[0])) < 0.1
     assert abs(z - (cam.z + world[2])) < 0.1
+
+
+def test_blocks_before_plants(monkeypatch):
+    """Block rotations are searched first; plant offsets (slow, less sure) are
+    only measured when the blocks find nothing and no area was given."""
+    try:
+        assets = Assets(os.environ.get("MC_CLIENT_JAR") or find_client_jar("26.4"))
+        solver_path()
+    except Exception as e:
+        pytest.skip(str(e))
+    import screenshotfinder.auto as auto
+
+    def no_plants(*a, **k):
+        raise AssertionError("plants measured although the blocks found the place")
+
+    monkeypatch.setattr(auto, "measure", no_plants)
+    world = (1234, 70, -987)
+    shot, _ = photographer(assets, terrain(), world)
+    cam = Camera(7.4, 2.62, -3.3, yaw=15, pitch=40, width=1280, height=720, fov=70)
+    res = find(shot(cam), assets, "next-int", None, fov=70, plants=True)   # default box around 0, 0
+    assert len(res.candidates) == 1, res
+    assert abs(res.candidates[0].eye[0] - (cam.x + world[0])) < 0.05

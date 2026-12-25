@@ -31,6 +31,12 @@ def _candidate_jars(version: str) -> list[str]:
         f"{home}/.local/share/mcos-launcher/**/{version}*.jar",
         f"{CACHE}/jars/{version}.jar",
     ]
+    if os.name == "nt":
+        roaming = glob.escape(os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming"))
+        pats[:-1] = [
+            f"{roaming}/.minecraft/versions/{version}/{version}.jar",
+            f"{roaming}/PrismLauncher/libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar",
+        ]
     out = []
     for p in pats:
         out.extend(glob.glob(p, recursive=True))
@@ -86,6 +92,10 @@ class Assets:
         self._zip = zipfile.ZipFile(jar_path)
         self._pid = os.getpid()
         self._names = set(self._zip.namelist())
+
+    def __getstate__(self):
+        # sent to a helper process (where there's no fork): it opens the jar itself
+        return {**self.__dict__, "_zip": None, "_pid": None}
 
     @property
     def zip(self) -> zipfile.ZipFile:

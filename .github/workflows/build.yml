@@ -73,9 +73,44 @@ jobs:
           name: screenshotfinder-packages-${{ matrix.arch }}
           path: out/*
 
+  windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Solver
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable --profile minimal
+          cargo test --release --manifest-path core/Cargo.toml
+          cargo build --release --manifest-path core/Cargo.toml
+          New-Item -ItemType Directory -Force tools | Out-Null
+          Copy-Item core/target/release/screenshotfinder-solve.exe, core/target/release/screenshotfinder-gpu.exe tools
+      - name: Test on Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check PyQt6 numpy pillow scipy cloudpickle pytest
+          python -m pytest -q tests
+      - name: Build the installer
+        shell: pwsh
+        run: packaging/windows/build.ps1 -Version "$(if ($env:GITHUB_EVENT_NAME -eq 'push') { '0.1' } else { '0.0' }).$env:GITHUB_RUN_NUMBER"
+      - name: Install it, open it, remove it
+        shell: pwsh
+        run: packaging/windows/try.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshotfinder-windows
+          path: out/*.exe
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

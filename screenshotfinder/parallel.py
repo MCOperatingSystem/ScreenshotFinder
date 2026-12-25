@@ -1,5 +1,7 @@
 """Runs independent pieces of picture work on every processor core."""
 
+import os
+
 _JOB = None
 
 
@@ -9,18 +11,77 @@ def _call(item):
 
 def run_parallel(fn, items):
     """fn over items on every processor core (forked worker processes; the
-    work is many small numpy calls, which threads can't share). Falls back to
-    one core where fork isn't available."""
+    work is many small numpy calls, which threads can't share). Windows can't
+    fork: there the work is sent to helper processes, which stay until finish()."""
     import multiprocessing as mp
-    import os
 
     global _JOB
     n = min(int(os.environ.get("SCREENSHOTFINDER_JOBS", 0)) or os.cpu_count() or 1, len(items))
-    if n < 2 or "fork" not in mp.get_all_start_methods() or mp.current_process().daemon:
+    if n < 2 or mp.current_process().daemon or mp.parent_process() is not None:
         return [fn(i) for i in items]
+    if "fork" not in mp.get_all_start_methods() or os.environ.get("SCREENSHOTFINDER_SPAWN"):
+        return _spread(fn, items, n)
     _JOB = fn
     try:
         with mp.get_context("fork").Pool(n) as pool:
             return pool.map(_call, items, chunksize=max(1, len(items) // (n * 8)))
     finally:
         _JOB = None
+
+
+# ---- without fork ----------------------------------------------------------------------
+_helpers = None
+_loaded = (None, None)
+
+
+def _leave_with_parent():
+    """A helper ends when the app does, also when the app is closed mid-search."""
+    import multiprocessing as mp
+    import threading
+
+    parent = mp.parent_process()
+    threading.Thread(target=lambda: (parent.join(), os._exit(0)), daemon=True).start()
+
+
+def _part(path, items):
+    global _loaded
+    if _loaded[0] != path:
+        import pickle
+        with open(path, "rb") as f:
+            _loaded = (path, pickle.load(f))
+    return [_loaded[1](i) for i in items]
+
+
+def _spread(fn, items, n):
+    global _helpers
+    import multiprocessing as mp
+    import tempfile
+    from concurrent.futures import ProcessPoolExecutor
+
+    try:
+        import cloudpickle
+    except ImportError:
+        return [fn(i) for i in items]
+    if _helpers is None:
+        # (Windows can wait for 61 at most)
+        _helpers = ProcessPoolExecutor(min(n, 60), mp.get_context("spawn"), _leave_with_parent)
+    fd, path = tempfile.mkstemp(prefix="screenshotfinder-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            cloudpickle.dump(fn, f)
+        size = max(1, len(items) // (n * 8))
+        parts = [_helpers.submit(_part, path, items[i:i + size]) for i in range(0, len(items), size)]
+        return [r for p in parts for r in p.result()]
+    except Exception:
+        finish()
+        raise
+    finally:
+        os.remove(path)
+
+
+def finish():
+    """Lets the helper processes go."""
+    global _helpers
+    if _helpers is not None:
+        _helpers.shutdown(cancel_futures=True)
+        _helpers = None

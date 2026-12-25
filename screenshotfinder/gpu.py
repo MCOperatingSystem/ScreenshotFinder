@@ -18,7 +18,7 @@ _lock = threading.Lock()
 
 def helper_path() -> str | None:
     for p in (os.environ.get("SCREENSHOTFINDER_GPU"), shutil.which("screenshotfinder-gpu"),
-              os.path.join(HERE, "..", "core", "target", "release", "screenshotfinder-gpu"),
+              os.path.join(HERE, "..", "core", "target", "release", "screenshotfinder-gpu" + (".exe" if os.name == "nt" else "")),
               "/usr/lib/screenshotfinder/screenshotfinder-gpu"):
         if p and os.path.isfile(p) and os.access(p, os.X_OK):
             return p

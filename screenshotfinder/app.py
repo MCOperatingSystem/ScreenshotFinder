@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__
+from . import __version__, parallel
 from .messages import parse_center, plain_error
 
 VERSIONS = ["latest", "26.4", "1.21.11", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2",
@@ -84,6 +84,8 @@ class Worker(QObject):
         except Exception as e:
             traceback.print_exc()  # the full story for bug reports, in the terminal
             self.failed.emit(plain_error(e, self.args[1]))
+        finally:
+            parallel.finish()
 
 
 class Window(QMainWindow):
@@ -180,6 +182,8 @@ class Window(QMainWindow):
 
     def choose(self):
         start = os.path.expanduser("~/.minecraft/screenshots")
+        if sys.platform == "win32":
+            start = os.path.expandvars(r"%APPDATA%\.minecraft\screenshots")
         path, _ = QFileDialog.getOpenFileName(self, "Screenshot", start if os.path.isdir(start) else "",
                                               "Images (*.png *.jpg *.jpeg *.webp)")
         if path:

@@ -5,3 +5,6 @@ pkgroot/
 out/
 nfpm
 nfpm.tgz
+/dist/
+/build-win/
+/tools/

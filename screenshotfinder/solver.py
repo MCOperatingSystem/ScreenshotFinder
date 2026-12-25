@@ -8,13 +8,14 @@ import shutil
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EXE = ".exe" if os.name == "nt" else ""
 
 
 def solver_path() -> str:
     for p in (
         os.environ.get("SCREENSHOTFINDER_SOLVER"),
         shutil.which("screenshotfinder-solve"),
-        os.path.join(HERE, "..", "core", "target", "release", "screenshotfinder-solve"),
+        os.path.join(HERE, "..", "core", "target", "release", "screenshotfinder-solve" + EXE),
         "/usr/lib/screenshotfinder/screenshotfinder-solve",
     ):
         if p and os.path.isfile(p) and os.access(p, os.X_OK):

@@ -13,6 +13,14 @@ case ${MCOS_SYSTEM:?} in
     *) echo "unknown system: $MCOS_SYSTEM" >&2; exit 2 ;;
 esac
 mkdir -p "$out"
+# Downloads with curl, or with Python where curl isn't installed (this app needs Python anyway).
+fetch() {  # fetch URL FILE
+    if command -v curl >/dev/null; then
+        curl -fsSL -o "$2" "$1"
+    else
+        python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "$1" "$2"
+    fi
+}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$root"
@@ -24,7 +32,10 @@ have=$(rustc --version 2>/dev/null | awk '{print $2}' || true)
 if [[ -z $have || $(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n1) != "$need" ]]; then
     echo "Rust ${have:-missing} is older than $need: using a temporary rustup toolchain"
     export RUSTUP_HOME=$work/rustup CARGO_HOME=$work/cargo
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path --default-toolchain stable
+    # rustup-init itself (sh.rustup.rs would need curl or wget for this step)
+    fetch "https://static.rust-lang.org/rustup/dist/$(uname -m)-unknown-linux-gnu/rustup-init" "$work/rustup-init"
+    chmod +x "$work/rustup-init"
+    "$work/rustup-init" -y --profile minimal --no-modify-path --default-toolchain stable
     export PATH=$CARGO_HOME/bin:$PATH
 fi
 (cd core && cargo build --release --locked)
@@ -40,8 +51,8 @@ esac
 export PKG_ARCH
 nfpm_file=nfpm_${nfpm_version}_Linux_$nfpm_arch.tar.gz
 base=https://github.com/goreleaser/nfpm/releases/download/v$nfpm_version
-curl -fsSL -o "$work/$nfpm_file" "$base/$nfpm_file"
-curl -fsSL -o "$work/checksums.txt" "$base/checksums.txt"
+fetch "$base/$nfpm_file" "$work/$nfpm_file"
+fetch "$base/checksums.txt" "$work/checksums.txt"
 (cd "$work" && grep " $nfpm_file\$" checksums.txt | sha256sum -c -)
 tar -xzf "$work/$nfpm_file" -C "$work" nfpm
 

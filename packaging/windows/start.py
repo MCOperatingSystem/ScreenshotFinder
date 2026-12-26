@@ -1,4 +1,4 @@
-"""Where the Windows programs start: ScreenshotFinder.exe (the window) and screenshotfinder-cli.exe."""
+"""Where the Windows and Mac programs start: ScreenshotFinder.exe (the window) and screenshotfinder-cli.exe."""
 import multiprocessing
 import os
 import sys

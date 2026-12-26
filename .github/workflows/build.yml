@@ -74,7 +74,13 @@ jobs:
           path: out/*
 
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: windows-latest}
+          - {arch: arm64, runner: windows-11-arm}
     env:
       PYTHONUTF8: "1"
     steps:
@@ -105,8 +111,49 @@ jobs:
         run: packaging/windows/try.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: screenshotfinder-windows
+          name: screenshotfinder-windows-${{ matrix.arch }}
           path: out/*.exe
+
+  # The Mac version. Nobody tests it on a real Mac, and its file name, first start and the release say so.
+  mac:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {chip: apple-silicon, runner: macos-15}
+          - {chip: intel, runner: macos-15-intel}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Solver
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo test --release --manifest-path core/Cargo.toml
+          cargo build --release --manifest-path core/Cargo.toml
+          mkdir -p tools
+          cp core/target/release/screenshotfinder-solve core/target/release/screenshotfinder-gpu tools/
+      - name: Test on Mac
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --disable-pip-version-check -q PyQt6 numpy pillow scipy cloudpickle pytest
+          python -m pytest -q tests
+      - uses: Kinggregv2/MCOS-store/mac-kit@claude/project-thread-heu1pu
+        with:
+          name: ScreenshotFinder
+          slug: screenshotfinder
+          version: 0.${{ github.event_name == 'push' && 1 || 0 }}.${{ github.run_number }}
+          pip: PyQt6 numpy pillow scipy cloudpickle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshotfinder-mac-${{ matrix.chip }}
+          path: out/*.dmg
 
   # The phone app (phone/), made with the kit all MCOS phone apps share
   android:
@@ -151,7 +198,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, windows, android, android-test]
+    needs: [build, windows, mac, android, android-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -161,8 +208,9 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTE: "**Mac:** the Mac version (.dmg) is not tested. Nobody has tried it on a real Mac, so parts of it may not work."
         run: |
           VERSION=0.1.$GITHUB_RUN_NUMBER
           ls -l out
           gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "ScreenshotFinder v$VERSION" --generate-notes
+            --title "ScreenshotFinder v$VERSION" --notes "$NOTE" --generate-notes

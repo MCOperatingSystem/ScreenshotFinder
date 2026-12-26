@@ -11,6 +11,7 @@ import glob
 import io
 import json
 import os
+import sys
 import urllib.request
 import zipfile
 from functools import lru_cache
@@ -39,6 +40,12 @@ def _candidate_jars(version: str) -> list[str]:
         pats[:-1] = [
             f"{roaming}/.minecraft/versions/{version}/{version}.jar",
             f"{roaming}/PrismLauncher/libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar",
+        ]
+    elif sys.platform == "darwin":
+        support = glob.escape(os.path.join(home, "Library", "Application Support"))
+        pats[:-1] = [
+            f"{support}/minecraft/versions/{version}/{version}.jar",
+            f"{support}/PrismLauncher/libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar",
         ]
     out = []
     for p in pats:

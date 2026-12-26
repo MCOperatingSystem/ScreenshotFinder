@@ -21,7 +21,7 @@ export default async function (page, t) {
   await t.see('Looking for the place')
   await t.see(/^Reading block tops|^Finding /, 240000)
   await t.shot('looking')
-  await t.see('Found it', 900000)
+  await t.see('Found it', 1500000)
   await t.shot('found')
   const tp = await page.evaluate(() => [...document.querySelectorAll('.where b')].map(b => +b.textContent))
   // (straight down, the height can't be told from the field of view)

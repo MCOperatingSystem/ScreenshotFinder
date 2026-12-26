@@ -108,9 +108,50 @@ jobs:
           name: screenshotfinder-windows
           path: out/*.exe
 
+  # The phone app (phone/), made with the kit all MCOS phone apps share
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$([ $GITHUB_EVENT_NAME = push ] && echo 0.1 || echo 0.0).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+      - run: phone/build-solver.sh
+      - uses: Kinggregv2/MCOS-store/phone-kit@main
+        with:
+          version: ${{ steps.v.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshotfinder-android
+          path: out/*.apk
+
+  android-test:
+    name: Phone app on Android ${{ matrix.api }}
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: screenshotfinder-android
+          path: out
+      - uses: Kinggregv2/MCOS-store/phone-kit/test@main
+        with:
+          api: ${{ matrix.api }}
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: phone-screens-${{ matrix.api }}
+          path: screens
+          if-no-files-found: ignore
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, windows]
+    needs: [build, windows, android, android-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

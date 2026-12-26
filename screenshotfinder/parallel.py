@@ -13,6 +13,8 @@ def run_parallel(fn, items):
     """fn over items on every processor core (forked worker processes; the
     work is many small numpy calls, which threads can't share). Windows can't
     fork: there the work is sent to helper processes, which stay until finish()."""
+    if os.environ.get("SCREENSHOTFINDER_FORK"):
+        return _fork(fn, items)
     import multiprocessing as mp
 
     global _JOB
@@ -27,6 +29,59 @@ def run_parallel(fn, items):
             return pool.map(_call, items, chunksize=max(1, len(items) // (n * 8)))
     finally:
         _JOB = None
+
+
+# ---- phones ----------------------------------------------------------------------------
+_forked = False
+
+
+def _fork(fn, items):
+    """The same on Android, where multiprocessing's pools and locks don't exist: plain
+    forked copies that take the next pieces from one pipe and answer through another."""
+    global _forked
+    import pickle
+    import struct
+
+    n = min(int(os.environ.get("SCREENSHOTFINDER_JOBS", 0)) or os.cpu_count() or 1, len(items))
+    if n < 2 or _forked:
+        return [fn(i) for i in items]
+    size = max(1, len(items) // (n * 8), len(items) // 4000 + 1)
+    starts = range(0, len(items), size)
+    todo, more = os.pipe()
+    os.write(more, b"".join(struct.pack("<I", s) for s in starts))     # (at most 16 KB: fits the pipe)
+    os.close(more)
+    copies = []
+    for _ in range(n):
+        out, answer = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                _forked = True
+                os.close(out)
+                with os.fdopen(answer, "wb") as f:
+                    while len(s := os.read(todo, 4)) == 4:
+                        s = struct.unpack("<I", s)[0]
+                        pickle.dump((s, [fn(i) for i in items[s:s + size]]), f)
+                        f.flush()
+                code = 0
+            finally:
+                os._exit(code)
+        os.close(answer)
+        copies.append((pid, out))
+    os.close(todo)
+    done = {}
+    for pid, out in copies:
+        with os.fdopen(out, "rb") as f:
+            try:
+                while True:
+                    s, got = pickle.load(f)
+                    done[s] = got
+            except (EOFError, pickle.UnpicklingError):
+                pass
+        os.waitpid(pid, 0)
+    # (whatever a copy didn't finish, because Android stopped it, is done here)
+    return [r for s in starts for r in (done[s] if s in done else [fn(i) for i in items[s:s + size]])]
 
 
 # ---- without fork ----------------------------------------------------------------------

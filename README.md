@@ -172,7 +172,11 @@ cd core && cargo build --release      # the solver
 python3 -m pytest tests               # needs numpy, pillow, scipy, pytest
 ```
 
-Packages (.deb, .rpm, Arch) are built and released by CI on every change to `main`.
+Packages (.deb, .rpm, Arch), the Windows installers (`-windows-arm64-setup.exe` is for PCs with an ARM processor)
+and the Mac version are built and released by CI on every change to `main`.
+
+**The Mac version is not tested.** Nobody has tried it on a real
+Mac, so parts of it may not work. macOS 14 or newer; the first time, allow it in System Settings > Privacy & Security.
 
 ## Credits
 

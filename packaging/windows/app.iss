@@ -4,6 +4,14 @@
   #define AppVersion "0.0.0"
 #endif
 
+#ifdef Arm64
+  #define Arch "arm64"
+  #define Suffix "-windows-arm64-setup"
+#else
+  #define Arch "x64compatible"
+  #define Suffix "-windows-setup"
+#endif
+
 [Setup]
 AppId={{2D936EC3-309D-59FE-B45B-C0EAEECFFB08}
 AppName=ScreenshotFinder
@@ -14,11 +22,11 @@ DefaultDirName={autopf}\ScreenshotFinder
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir=..\..\out
-OutputBaseFilename=screenshotfinder-{#AppVersion}-windows-setup
+OutputBaseFilename=screenshotfinder-{#AppVersion}{#Suffix}
 Compression=lzma2/max
 SolidCompression=yes
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Arch}
+ArchitecturesInstallIn64BitMode={#Arch}
 PrivilegesRequired=lowest
 WizardStyle=modern
 UninstallDisplayName=ScreenshotFinder

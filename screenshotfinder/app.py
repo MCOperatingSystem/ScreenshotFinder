@@ -182,6 +182,8 @@ class Window(QMainWindow):
         start = os.path.expanduser("~/.minecraft/screenshots")
         if sys.platform == "win32":
             start = os.path.expandvars(r"%APPDATA%\.minecraft\screenshots")
+        elif sys.platform == "darwin":
+            start = os.path.expanduser("~/Library/Application Support/minecraft/screenshots")
         path, _ = QFileDialog.getOpenFileName(self, "Screenshot", start if os.path.isdir(start) else "",
                                               "Images (*.png *.jpg *.jpeg *.webp)")
         if path:

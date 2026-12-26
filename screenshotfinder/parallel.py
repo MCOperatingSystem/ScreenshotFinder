@@ -1,6 +1,7 @@
 """Runs independent pieces of picture work on every processor core."""
 
 import os
+import sys
 
 _JOB = None
 
@@ -12,7 +13,7 @@ def _call(item):
 def run_parallel(fn, items):
     """fn over items on every processor core (forked worker processes; the
     work is many small numpy calls, which threads can't share). Windows can't
-    fork: there the work is sent to helper processes, which stay until finish()."""
+    fork, and a Mac's own numbers library crashes in a fork: there the work is sent to helper processes, which stay until finish()."""
     if os.environ.get("SCREENSHOTFINDER_FORK"):
         return _fork(fn, items)
     import multiprocessing as mp
@@ -21,7 +22,7 @@ def run_parallel(fn, items):
     n = min(int(os.environ.get("SCREENSHOTFINDER_JOBS", 0)) or os.cpu_count() or 1, len(items))
     if n < 2 or mp.current_process().daemon or mp.parent_process() is not None:
         return [fn(i) for i in items]
-    if "fork" not in mp.get_all_start_methods() or os.environ.get("SCREENSHOTFINDER_SPAWN"):
+    if os.name == "nt" or sys.platform == "darwin" or os.environ.get("SCREENSHOTFINDER_SPAWN"):
         return _spread(fn, items, n)
     _JOB = fn
     try:

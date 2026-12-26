@@ -144,7 +144,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -q PyQt6 numpy pillow scipy cloudpickle pytest
           python -m pytest -q tests
-      - uses: Kinggregv2/MCOS-store/mac-kit@claude/project-thread-heu1pu
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
         with:
           name: ScreenshotFinder
           slug: screenshotfinder

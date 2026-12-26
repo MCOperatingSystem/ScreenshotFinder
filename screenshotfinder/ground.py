@@ -22,6 +22,7 @@ import numpy as np
 from .camera_estimate import _axes_in_camera, _gray
 from .classify import rectify
 from .geometry import Camera
+from .parallel import run_parallel
 from .variants import Variant, equivalence_groups, random_variants, render_face
 
 
@@ -260,8 +261,8 @@ def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plan
 
     h, w = np.asarray(img).shape[:2]
     H = plane.height
-    fits = []
-    for turn in range(4):
+
+    def turned_by(turn):
         yw = yaw + 90 * turn
         fx, fz = texel_phases(img, yw, pitch, fov, H)
         eye = Camera(0.0, H, 0.0, yaw=yw, pitch=pitch, width=w, height=h, fov=fov)
@@ -304,8 +305,9 @@ def fit_plane(img: np.ndarray, yaw: float, pitch: float, fov: float, plane: Plan
                         break
                     cam, blocks = cam2, more
             best = GroundFit(cam, blocks, float(total[jz, jx]), turn)
-        if best is not None:
-            fits.append(best)
+        return best
+
+    fits = [f for f in run_parallel(turned_by, list(range(4))) if f is not None]
     fits.sort(key=lambda f: -f.score)
     return fits
 
@@ -410,39 +412,48 @@ def adjust_camera(img, cam: Camera, blocks: dict, lib: TopLibrary, rounds: int =
     heights are very sensitive to small angle errors, so this lets more of them be read."""
     import dataclasses
 
-    from .classify import masked_ncc, rectify
-    from .geometry import face_corners_image
+    from .classify import masked_ncc
 
-    h, w = np.asarray(img).shape[:2]
+    img = np.asarray(img)
+    h, w = img.shape[:2]
     tops = list(blocks)
     if len(tops) < 3:
         return cam
-    g = np.arange(16) + 0.5
-    cc, rr = np.meshgrid(g, g)
-    lum_w = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    lum = np.asarray(img[..., :3] @ np.array([0.299, 0.587, 0.114], dtype=np.float32), dtype=np.float32)
+    if img.max() > 1.5:
+        lum = lum / 255.0
+    lum = lum.ravel()
+    at = np.array(tops, dtype=np.float64) + (0, 1, 0)                 # each top's canonical corner
+    fine, mid = (np.arange(32) + 0.5) / 32, (np.arange(16) + 0.5) / 16
+
+    def seen(c, along):
+        """Where the points `along` each top's two sides are in the picture: x, y, depth (B, rows, columns)."""
+        f, r, u = c.basis()
+        d = at - [c.x, c.y, c.z]
+        px, py, z = ((d @ v)[:, None, None] + along[None, :, None] * v[2] + along[None, None, :] * v[0] for v in (r, u, f))
+        k = c.focal / np.where(np.abs(z) < 1e-9, 1e-9, z)
+        return w / 2 + px * k, h / 2 - py * k, z
 
     def score(c):
-        rows, masks = [], []
-        for pos in tops:
-            q = face_corners_image(c, pos, "up")
-            if q is None or np.abs(q).max() > 1e5:
-                continue
-            from .classify import homography
-
-            H = homography(np.array([[0, 0], [16, 0], [16, 16], [0, 16]], dtype=np.float64), q)
-            m = H @ np.stack([cc.ravel(), rr.ravel(), np.ones(256)])
-            x, y = m[0] / m[2], m[1] / m[2]
-            ok = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (m[2] > 0)
-            if ok.sum() < 48:
-                continue
-            rows.append(rectify(img, q, supersample=2) @ lum_w)
-            masks.append(ok)
-        if not rows:
+        x, y, z = seen(c, np.array([0.0, 1.0]))
+        near = (z > 0.05).all(axis=(1, 2)) & (np.maximum(np.abs(x), np.abs(y)) <= 1e5).all(axis=(1, 2))
+        x, y, z = seen(c, mid)
+        ok = ((x >= 0) & (x < w) & (y >= 0) & (y < h) & (z > 0)).reshape(len(at), 256)
+        use = near & (ok.sum(axis=1) >= 48)
+        if not use.any():
             return 0.0
-        sc = masked_ncc(np.array(rows).reshape(len(rows), 256), lib.matrix, np.array(masks))
-        best = sc.max(axis=1)
-        wts = np.array(masks).sum(axis=1)
-        return float((best * wts).sum() / wts.sum())
+        ok = ok[use]
+        x, y, _ = seen(c, fine)
+        x, y = np.clip(x[use] - 0.5, 0, w - 1.001), np.clip(y[use] - 0.5, 0, h - 1.001)
+        x0, y0 = x.astype(np.int32), y.astype(np.int32)
+        fx, fy = (x - x0).astype(np.float32), (y - y0).astype(np.float32)
+        i = y0 * w + x0
+        a = lum[i] * (1 - fx) + lum[i + 1] * fx
+        b = lum[i + w] * (1 - fx) + lum[i + w + 1] * fx
+        patch = (a * (1 - fy) + b * fy).reshape(-1, 16, 2, 16, 2).mean(axis=(2, 4))
+        sc = masked_ncc(patch.reshape(-1, 256), lib.matrix, ok)
+        wts = ok.sum(axis=1)
+        return float((sc.max(axis=1) * wts).sum() / wts.sum())
 
     cur, s = cam, score(cam)
     steps = {"yaw": 0.3, "pitch": 0.3, "fov": 0.6, "x": 0.03, "y": 0.03, "z": 0.03}

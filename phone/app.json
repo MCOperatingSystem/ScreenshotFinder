@@ -1,0 +1,10 @@
+{
+  "id": "org.mcos.screenshotfinder",
+  "name": "ScreenshotFinder",
+  "apk": "screenshotfinder",
+  "python": ["../screenshotfinder", "scipy"],
+  "pip": ["numpy", "pillow"],
+  "cmake": "CMakeLists.txt",
+  "libs": "libs",
+  "share": ["image/*"]
+}

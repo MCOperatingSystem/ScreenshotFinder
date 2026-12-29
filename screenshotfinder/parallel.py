@@ -34,6 +34,35 @@ def run_parallel(fn, items):
 
 # ---- phones ----------------------------------------------------------------------------
 _forked = False
+PATIENCE = 20
+
+
+def _stop_when_stuck(pid):
+    """A copy made while another thread held a lock can wait for that lock forever. One that did nothing
+    at all for PATIENCE seconds is stopped, and its work is done by the caller. (Call set() on the answer
+    before the copy is waited for.)"""
+    import signal
+    import threading
+    over = threading.Event()
+
+    def used():
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[11:13]     # processor time, its own and the system's
+
+    def watch():
+        try:
+            last = used()
+            while not over.wait(PATIENCE):
+                now = used()
+                if now == last and not over.is_set():
+                    os.kill(pid, signal.SIGKILL)
+                    return
+                last = now
+        except OSError:
+            pass     # (it's gone)
+
+    threading.Thread(target=watch, daemon=True).start()
+    return over
 
 
 def _fork(fn, items):
@@ -73,6 +102,7 @@ def _fork(fn, items):
     os.close(todo)
     done = {}
     for pid, out in copies:
+        stop = _stop_when_stuck(pid)
         with os.fdopen(out, "rb") as f:
             try:
                 while True:
@@ -80,6 +110,7 @@ def _fork(fn, items):
                     done[s] = got
             except (EOFError, pickle.UnpicklingError):
                 pass
+        stop.set()
         os.waitpid(pid, 0)
     # (whatever a copy didn't finish, because Android stopped it, is done here)
     return [r for s in starts for r in (done[s] if s in done else [fn(i) for i in items[s:s + size]])]

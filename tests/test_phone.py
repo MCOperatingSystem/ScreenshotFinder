@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 
 import numpy as np
 import pytest
@@ -94,3 +95,21 @@ def test_forked_copies_keep_the_order(monkeypatch):
 
     got = run_parallel(one, list(range(200)))
     assert [g[0] for g in got] == list(range(200)) and all((g[1] == g[0]).all() for g in got)
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="phones and Linux only")
+def test_forked_copies_that_hang_are_replaced(monkeypatch):
+    from screenshotfinder import parallel
+
+    monkeypatch.setenv("SCREENSHOTFINDER_FORK", "1")
+    monkeypatch.setenv("SCREENSHOTFINDER_JOBS", "3")
+    monkeypatch.setattr(parallel, "PATIENCE", 0.5)
+    here, held = os.getpid(), threading.Lock()
+    held.acquire()                           # (a copy waits forever for a lock another thread held)
+
+    def one(i):
+        if i in (3, 57) and os.getpid() != here:
+            held.acquire()
+        return i
+
+    assert parallel.run_parallel(one, list(range(200))) == list(range(200))

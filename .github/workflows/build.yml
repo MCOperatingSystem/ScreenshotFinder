@@ -103,6 +103,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --disable-pip-version-check PyQt6 numpy pillow scipy cloudpickle pytest
           python -m pytest -q tests
+      - uses: Kinggregv2/MCOS-store/windows-kit@main  # the MCOS signature
+        with:
+          key: ${{ github.event_name != 'pull_request' && secrets.MCOS_SIGNING_KEY || '' }}
       - name: Build the installer
         shell: pwsh
         run: packaging/windows/build.ps1 -Version "$(if ($env:GITHUB_EVENT_NAME -eq 'push') { '0.1' } else { '0.0' }).$env:GITHUB_RUN_NUMBER"

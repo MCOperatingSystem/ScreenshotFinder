@@ -32,6 +32,9 @@ WizardStyle=modern
 UninstallDisplayName=ScreenshotFinder
 CloseApplications=force
 RestartApplications=no
+#ifdef Sign
+SignTool=mcos
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Put ScreenshotFinder on the desktop"; Flags: unchecked

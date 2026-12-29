@@ -3,7 +3,7 @@
   "name": "ScreenshotFinder",
   "apk": "screenshotfinder",
   "python": ["../screenshotfinder", "scipy"],
-  "pip": ["numpy", "pillow"],
+  "pip": ["numpy==1.26.2", "pillow"],
   "cmake": "CMakeLists.txt",
   "libs": "libs",
   "share": ["image/*"]
